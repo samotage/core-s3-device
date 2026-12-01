@@ -218,7 +218,7 @@ void AppRecorder::Update() {
 
     // No duration cap (#4309): a recording runs until the operator presses Stop.
     // The old 2 h REC_MAX_SECONDS auto-stop cut meetings off mid-sentence. What
-    // remains: the WAV uint32 ceiling (writer, ~36 h at 32 KB/s), storage-full,
+    // remains: the WAV size ceiling (writer, ~17 h — Deepgram's 2 GB limit), storage-full,
     // critical battery, and auto-resume after a crash (idle branch above).
     // Remote fixed-duration capture: stop ourselves at the deadline. The radio is
     // off, so nothing can tell us to stop — this is the only way out.

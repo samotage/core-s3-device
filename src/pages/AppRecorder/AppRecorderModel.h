@@ -23,10 +23,13 @@
 
 // WAV size ceiling. The RIFF `file_size`/`data_size` header fields are uint32,
 // so a capture past ~4 GB overflows them and corrupts the header. With no
-// duration cap (#4309) this is the long-run ceiling (~36 h at 32 KB/s): the
+// duration cap (#4309) this is the long-run ceiling (~17 h at 32 KB/s): the
 // writer fault-stops cleanly rather than ever write a corrupt header. ~100 MB
 // margin below UINT32_MAX leaves room for the 44-byte header + a final block.
-#define REC_WAV_MAX_BYTES (4000UL * 1024UL * 1024UL)   // 4000 MiB < 4 GiB uint32 limit
+// Capped at 1900 MiB (~17 h), not the 4 GiB uint32 limit: Deepgram refuses files
+// over 2 GB, so anything larger would upload and never transcribe (#4309; matches
+// Headspace's 2 GB remote cap).
+#define REC_WAV_MAX_BYTES (1900UL * 1024UL * 1024UL)
 
 namespace Page {
 

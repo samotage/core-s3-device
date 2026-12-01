@@ -71,12 +71,11 @@ Headers: `Authorization: Bearer <token>`, `X-Device-Id`, `Content-Type: applicat
 ```
 
 **No segments (revised 2026-12-02).** One recording = one file, uncapped
-(firmware WAV ceiling ~36 h / 4000 MiB). Segments were dropped: the writer
+(firmware WAV ceiling 1900 MiB ≈ 17 h — Deepgram takes ≤ 2 GB). Segments were dropped: the writer
 already rewrites the WAV header every 5 s, so a crash loses ~5 s whether the
 file is 30 min or 5 h — segmenting bought no crash protection. A restart
 mid-recording now auto-resumes into the next file number. Headspace needs no
-session/segment fields. Remote `MAX_TOTAL_SIZE` should be raised to cover the
-4000 MiB ceiling (currently 1 GiB ≈ 9.3 h).
+session/segment fields. Headspace remote `MAX_TOTAL_SIZE` = 2 GB (d57620b9).
 
 200/201:
 ```json
@@ -127,7 +126,7 @@ That's the same rule as the LAN path.
 ## Sizes
 
 16 kHz × 16-bit mono = 32 KB/s ≈ 115 MB/h. No duration cap; the WAV ceiling
-is 4000 MiB (~36 h). The per-request cap is the part size.
+is 1900 MiB (~17 h). The per-request cap is the part size.
 
 ## Housekeeping
 
