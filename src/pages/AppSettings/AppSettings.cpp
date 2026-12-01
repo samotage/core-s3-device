@@ -1,4 +1,5 @@
 #include "AppSettings.h"
+#include "../../net/RecorderServer.h"
 
 using namespace Page;
 
@@ -12,6 +13,7 @@ uint8_t Page::GetCurrentBrightness() { return g_app_brightness; }
 #define COL_OFFWHITE lv_color_hex(0xEDE8E2)
 #define COL_GREY     lv_color_hex(0xA8A39D)
 #define COL_SURFACE  lv_color_hex(0x2A2A2A)
+#define COL_RED      lv_color_hex(0xD9534F)
 
 AppSettings::AppSettings() {}
 AppSettings::~AppSettings() {}
@@ -35,7 +37,11 @@ void AppSettings::onViewWillAppear()     { LV_LOG_USER(__func__); }
 void AppSettings::onViewDidAppear()      { LV_LOG_USER(__func__); }
 void AppSettings::onViewWillDisappear()  { LV_LOG_USER(__func__); }
 void AppSettings::onViewDidDisappear()   { LV_LOG_USER(__func__); }
-void AppSettings::onViewUnload()         { LV_LOG_USER(__func__); status_bar.Detach(); }
+void AppSettings::onViewUnload() {
+    LV_LOG_USER(__func__);
+    if (remote_timer) { lv_timer_del(remote_timer); remote_timer = nullptr; }
+    status_bar.Detach();
+}
 void AppSettings::onViewDidUnload()      { LV_LOG_USER(__func__); }
 
 void AppSettings::Build() {
@@ -56,6 +62,32 @@ void AppSettings::Build() {
     lv_obj_set_style_bg_color(ui.slider_brightness, COL_COPPER, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(ui.slider_brightness, COL_COPPER, LV_PART_KNOB);
     lv_obj_add_event_cb(ui.slider_brightness, onSlider, LV_EVENT_VALUE_CHANGED, this);
+
+    // Remote upload (#4309): token status + Pair. The token is vended by
+    // Headspace on the home LAN while a pairing window is open there.
+    ui.label_remote = lv_label_create(_root);
+    lv_obj_set_width(ui.label_remote, 300);
+    lv_label_set_long_mode(ui.label_remote, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(ui.label_remote, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(ui.label_remote, COL_GREY, 0);
+    lv_obj_align(ui.label_remote, LV_ALIGN_TOP_LEFT, 10, kY0 + 70);
+
+    ui.btn_pair = lv_btn_create(_root);
+    lv_obj_set_size(ui.btn_pair, 90, 28);
+    lv_obj_align(ui.btn_pair, LV_ALIGN_BOTTOM_RIGHT, -6, -6);
+    lv_obj_set_style_radius(ui.btn_pair, 6, 0);
+    lv_obj_set_style_bg_color(ui.btn_pair, COL_COPPER, 0);
+    lv_obj_set_style_border_width(ui.btn_pair, 0, 0);
+    {
+        lv_obj_t* l = lv_label_create(ui.btn_pair);
+        lv_label_set_text(l, "Pair");
+        lv_obj_set_style_text_color(l, COL_BG, 0);
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+        lv_obj_center(l);
+    }
+    lv_obj_add_event_cb(ui.btn_pair, onPair, LV_EVENT_CLICKED, this);
+    RefreshRemote();
+    remote_timer = lv_timer_create(onRemoteTick, 1000, this);
 
     ui.btn_menu = lv_btn_create(_root);
     lv_obj_set_size(ui.btn_menu, 70, 28);
@@ -85,4 +117,33 @@ void AppSettings::onSlider(lv_event_t* e) {
 void AppSettings::onMenu(lv_event_t* e) {
     AppSettings* self = (AppSettings*)lv_event_get_user_data(e);
     self->_Manager->Replace("Pages/HomeMenu");
+}
+
+// Settings is never open during a recording, so a 1 s refresh here costs the
+// capture nothing; text is only re-set when it changes.
+void AppSettings::RefreshRemote() {
+    Net::RemoteStatus rs = Net::Server.remote().status();
+    String t = "Remote upload\n";
+    if (!rs.has_token)           t += "Token: none - open pairing in Headspace, tap Pair";
+    else if (rs.token_rejected)  t += "Token ..." + rs.token_last4 + ": REJECTED - re-pair";
+    else                         t += "Token ..." + rs.token_last4 + "  issued " + rs.issued_at.substring(0, 16);
+    t += "\n";
+    if (rs.pair_pending)               t += "Pairing...";
+    else if (rs.last_result.length())  t += "Last: " + rs.last_result;
+    else                               t += "Last: -";
+    if (strcmp(lv_label_get_text(ui.label_remote), t.c_str()) != 0) {
+        lv_label_set_text(ui.label_remote, t.c_str());
+        bool bad = !rs.has_token || rs.token_rejected;
+        lv_obj_set_style_text_color(ui.label_remote, bad ? COL_RED : COL_OFFWHITE, 0);
+    }
+}
+
+void AppSettings::onRemoteTick(lv_timer_t* t) {
+    ((AppSettings*)t->user_data)->RefreshRemote();
+}
+
+void AppSettings::onPair(lv_event_t* e) {
+    AppSettings* self = (AppSettings*)lv_event_get_user_data(e);
+    Net::Server.remote().requestPair();
+    self->RefreshRemote();
 }

@@ -126,6 +126,7 @@ void RecorderServer::begin() {
         Serial.println("[NET] No WiFi creds (include/secrets.h) — server disabled");
         return;
     }
+    remote_.begin();  // token from NVS (vended at home; never compiled in)
     WiFi.mode(WIFI_STA);
     WiFi.setHostname(REC_HOSTNAME);
     joinNet(0);
@@ -217,11 +218,24 @@ void RecorderServer::loop() {
         server.begin();          // no-op if already listening
         started        = true;
         upload_pending = true;   // push anything un-acked as soon as we're up
+        // Real clock for TLS certificate validity (remote path). Non-blocking:
+        // SNTP syncs in the background within a few seconds of association.
+        configTime(0, 0, "pool.ntp.org", "time.google.com");
         Serial.printf("[NET] Up on \"%s\": http://%s.local  (%s)\n", kNets[net_idx_].ssid,
                       REC_HOSTNAME, WiFi.localIP().toString().c_str());
     }
 
     if (started) server.handleClient();
+
+    // Pairing (Settings "Pair" / POST /api/pair): R0 goes to Headspace's LAN
+    // address only — the token endpoint is refused on the public listener.
+    if (started && !recording && remote_.pairPending()) {
+        if (upload_url.length() == 0) resolveUploadUrl();
+        String host;
+        uint16_t port = 0;
+        lanHostPort(host, port);
+        if (remote_.pair(host, port, REC_HOSTNAME) == PAIR_OK) upload_pending = true;
+    }
 
     // Push recordings to Headspace when idle — never mid-recording (WiFi is OFF
     // then anyway). One file per loop pass keeps handleClient() responsive.
@@ -320,6 +334,20 @@ void RecorderServer::routes() {
         server.send(200, "application/json",
                     String("{\"status\":\"resync\",\"ack_cleared\":") +
                         (removed ? "true" : "false") + "}");
+    });
+    // Ops: ask the device to pair (same as the Settings "Pair" button). Headspace
+    // must have a pairing window open for this device, or R0 says pairing_closed.
+    server.on("/api/pair", HTTP_POST, [this]() {
+        remote_.requestPair();
+        server.send(202, "application/json", "{\"status\":\"pairing requested\"}");
+    });
+    // Test: force the remote (Funnel) path even with Headspace on the LAN, so the
+    // off-home route can be exercised from the bench. RAM only — reboot clears it.
+    server.on("/api/upload-mode", HTTP_POST, [this]() {
+        force_remote_ = server.hasArg("remote") && server.arg("remote") == "1";
+        Serial.printf("[NET] upload mode: %s\n", force_remote_ ? "REMOTE (forced)" : "auto");
+        server.send(200, "application/json",
+                    String("{\"force_remote\":") + (force_remote_ ? "true" : "false") + "}");
     });
     server.onNotFound([this]() { handleDownload(); });  // /rec/<name>
 }
@@ -426,6 +454,17 @@ void RecorderServer::handleDiag() {
            " rssi=" + String(WiFi.RSSI()) + " upload_url=" +
            (upload_url.length() ? upload_url : String("(none)")) + "\n";
 
+    {
+        RemoteStatus rs = remote_.status();
+        time_t now      = time(nullptr);
+        out += "\n== remote ==\n";
+        out += String("token=") + (rs.has_token ? ("..." + rs.token_last4) : String("absent")) +
+               (rs.token_rejected ? " REJECTED" : "") + " issued=" +
+               (rs.issued_at.length() ? rs.issued_at : String("-")) + " force_remote=" +
+               (force_remote_ ? "1" : "0") + " clock=" + (now > 1735689600L ? "synced" : "unsynced") +
+               "\nlast=" + (rs.last_result.length() ? rs.last_result : String("-")) + "\n";
+    }
+
     out += "\n== " DIAG_LOG_PATH " ==\n";
 
     bus_take();
@@ -517,6 +556,20 @@ void RecorderServer::resolveUploadUrl() {
         return;
     }
     Serial.println("[NET] no upload endpoint (mDNS browse empty, no fallback URL) — uploads disabled");
+}
+
+// Headspace's LAN host/port from the resolved upload_url ("http://IP:PORT/...").
+// Empty host when no LAN Headspace was found.
+void RecorderServer::lanHostPort(String& host, uint16_t& port) {
+    host = "";
+    port = 0;
+    if (!upload_url.startsWith("http://")) return;
+    String u  = upload_url.substring(7);
+    int slash = u.indexOf('/');
+    if (slash >= 0) u = u.substring(0, slash);
+    int colon = u.indexOf(':');
+    port = colon >= 0 ? (uint16_t)u.substring(colon + 1).toInt() : 80;
+    host = colon >= 0 ? u.substring(0, colon) : u;
 }
 
 // Extract an integer "bytes_written" value from a small JSON body like
@@ -643,11 +696,15 @@ int RecorderServer::postFileChunked(const String& name, fs::File& file, size_t f
             } else {
                 if (millis() - wstart > 8000) { client.stop(); return -1; }  // stalled
                 lv_timer_handler();  // keep the UI alive while the socket drains
+                if (recording) { client.stop(); return -2; }  // capture needs the radio off
                 delay(2);
             }
         }
         remaining -= (size_t)r;
         lv_timer_handler();          // service screen + touch between blocks
+        // Record pressed mid-upload: drop the transfer now so loop() can power the
+        // radio down. The file stays un-acked and goes again after the recording.
+        if (recording) { client.stop(); return -2; }
     }
 
     // Response: status line + small JSON body, bounded wait, UI pumped.
@@ -688,8 +745,11 @@ void RecorderServer::uploadCycle() {
     if (upload_url.length() == 0 || fail_streak_ > 0) {
         resolveUploadUrl();
     }
-    if (upload_url.length() == 0) {  // still no endpoint — retry next cycle
-        fail_streak_++;              // counts toward the network-rotate threshold
+    // Route: Headspace on this LAN -> plain HTTP (unchanged home path). Not on
+    // the LAN (hotspot, laptop at home) -> HTTPS via the Funnel with the token.
+    const bool use_remote = force_remote_ || upload_url.length() == 0;
+    if (use_remote && !remote_.hasToken()) {  // no route at all — retry next cycle
+        fail_streak_++;                       // counts toward the network-rotate threshold
         return;
     }
 
@@ -737,17 +797,38 @@ void RecorderServer::uploadCycle() {
     Page::StatusBar::PokeUpload();
 
     long written = -1;
-    int code = postFileChunked(name, file, fileSize, written);
+    int  code    = -1;
+    bool ok      = false;
+    bool aborted = false;
+    if (use_remote) {
+        RemoteResult r = remote_.upload(name, file, fileSize, &recording);
+        ok      = (r == RU_OK);
+        aborted = (r == RU_ABORTED);
+        code    = -100 - (int)r;  // log only
+        written = ok ? (long)fileSize : -1;
+    } else {
+        code    = postFileChunked(name, file, fileSize, written);
+        ok      = (code == 201 && written == (long)fileSize);
+        aborted = (code == -2);
+    }
     file.close();
     sending_now_ = false;
 
-    if (code == 201 && written == (long)fileSize) {
+    if (aborted) {
+        // Recording started mid-transfer — not a failure. Remote resumes from the
+        // server's offset; LAN re-sends. Both after the recording stops.
+        Serial.printf("[NET] upload %s paused for recording\n", name.c_str());
+        Page::StatusBar::PokeUpload(true);
+        return;
+    }
+
+    if (ok) {
         ackFile(name);
         if (pending_count_ > 0) pending_count_--;
         burst_sent_++;
         fail_streak_ = 0;
-        Serial.printf("[NET] uploaded + acked %s (%u bytes) [%d/%d]\n",
-                      name.c_str(), (uint32_t)fileSize, burst_sent_, burst_total_);
+        Serial.printf("[NET] uploaded + acked %s (%u bytes, %s) [%d/%d]\n", name.c_str(),
+                      (uint32_t)fileSize, use_remote ? "remote" : "LAN", burst_sent_, burst_total_);
         if (pending_count_ <= 0) {
             // Whole backlog cleared — transient ✓, then the counter hides.
             burst_total_ = 0;

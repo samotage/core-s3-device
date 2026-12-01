@@ -3,6 +3,7 @@
 #include "../../diag/CrashLog.h"
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include <Preferences.h>
 #include "freertos/semphr.h"
 
 using namespace Page;
@@ -64,14 +65,41 @@ uint64_t AppRecorderModel::SDFreeMB() {
     return (total - used) / (1024ULL * 1024ULL);
 }
 
+// Never reuse a filename (#4309): Headspace treats a re-sent name+size as the
+// same recording (both upload paths overwrite or skip it). The old "lowest free
+// number" scan reused REC_001 the moment it was deleted from the card, and two
+// capped recordings are exactly the same size. Next number = one above the
+// higher of the NVS counter and the highest REC_ file on the card, so neither an
+// NVS wipe nor a card swap alone can rewind it.
 int AppRecorderModel::FindNextFileNum() {
-    int n = 1;
-    char path[20];
-    while (true) {
-        snprintf(path, sizeof(path), "/REC_%03d.wav", n);
-        if (!SD.exists(path)) return n;
-        n++;
+    int highest = 0;
+    File dir = SD.open("/");
+    if (dir) {
+        for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+            const char* nm = f.name();
+            const char* b  = strrchr(nm, '/');
+            b = b ? b + 1 : nm;
+            if (strncmp(b, "REC_", 4) == 0) {
+                int n = atoi(b + 4);
+                if (n > highest) highest = n;
+            }
+            f.close();
+        }
+        dir.close();
     }
+    Preferences p;
+    int nvs_next = 0;
+    if (p.begin("recorder", true)) { nvs_next = p.getInt("next", 0); p.end(); }
+    int next = highest + 1;
+    if (nvs_next > next) next = nvs_next;
+    Serial.printf("[REC] file counter: highest on SD=%d, NVS next=%d -> %d\n", highest,
+                  nvs_next, next);
+    return next;
+}
+
+void AppRecorderModel::PersistNextFileNum(int next) {
+    Preferences p;
+    if (p.begin("recorder", false)) { p.putInt("next", next); p.end(); }
 }
 
 void AppRecorderModel::SetFault(const char* msg) {
@@ -200,6 +228,9 @@ bool AppRecorderModel::StartRecording() {
     if (!InitSD()) { SetFault("No SD card"); return false; }   // FR18
 
     snprintf(last_filename, sizeof(last_filename), "/REC_%03d.wav", file_num);
+    // Claim this number before capture starts (NVS write stalls flash briefly —
+    // harmless now, not mid-capture).
+    PersistNextFileNum(file_num + 1);
 
     // FR1: allocate the 1 MB ring in PSRAM. StreamBuffer needs storage+1 bytes.
     ring_storage = (uint8_t*)heap_caps_malloc(REC_RING_BYTES + 1, MALLOC_CAP_SPIRAM);

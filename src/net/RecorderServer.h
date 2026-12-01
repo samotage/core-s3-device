@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <WebServer.h>
+#include "RemoteUpload.h"
 
 namespace fs { class File; }  // fwd-decl: postFileChunked takes a File& (defined in the .cpp via SD.h)
 
@@ -53,10 +54,13 @@ class RecorderServer {
     String netName();             // SSID currently associated ("" when not)
     String hostUrl();             // "http://core-s3.local"
     UploadStatus uploadStatus();  // snapshot for the status bar counter
+    RemoteUploader& remote() { return remote_; }  // Settings page: status + Pair
 
    private:
     WebServer server{80};
-    bool recording      = false;
+    RemoteUploader remote_;       // HTTPS via Funnel when Headspace isn't on this LAN
+    bool force_remote_  = false;  // test: use the remote path even on the LAN
+    volatile bool recording = false;  // polled mid-transfer to abort for capture
     bool started        = false;  // mDNS + HTTP started (once, on first connect)
     bool upload_pending = false;  // run an upload cycle as soon as idle
     bool was_paused     = false;  // tracks the "paused during recording" state
@@ -94,6 +98,7 @@ class RecorderServer {
     void handleDiag();   // boot summary + /DIAG.log over the LAN (no serial needed)
 
     void resolveUploadUrl();             // mDNS browse -> upload_url, else fallback
+    void lanHostPort(String& host, uint16_t& port);  // from upload_url (pairing)
     void uploadCycle();                  // push un-acked recordings (one per call)
     // Stream one file to the upload endpoint over a raw socket, reading the card
     // in small blocks and servicing LVGL between blocks so the UI never freezes

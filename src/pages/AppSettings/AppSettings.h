@@ -32,12 +32,18 @@ class AppSettings : public PageBase {
         lv_obj_t* label_brightness;
         lv_obj_t* slider_brightness;
         lv_obj_t* btn_menu;
+        lv_obj_t* label_remote;   // "Remote upload" status (#4309)
+        lv_obj_t* btn_pair;
     } ui;
+    lv_timer_t* remote_timer = nullptr;  // 1 s status refresh while the page is up
     StatusBar status_bar;
 
    private:
     static void onSlider(lv_event_t* e);
     static void onMenu(lv_event_t* e);
+    static void onPair(lv_event_t* e);
+    static void onRemoteTick(lv_timer_t* t);
+    void RefreshRemote();
     void Build();
 };
 

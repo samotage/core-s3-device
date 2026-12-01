@@ -104,6 +104,7 @@ class AppRecorderModel {
     uint32_t last_mic_reset_ms = 0;
 
     int FindNextFileNum();
+    void PersistNextFileNum(int next);  // NVS: never reuse a number
 
     // --- writer-task internals (run on core 0) ------------------------------
     void WriteHeader();                       // seek0/write/seek-end, writer-side
