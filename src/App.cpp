@@ -9,6 +9,9 @@
 // Screen auto-off state (FR19-FR21). LVGL tracks input inactivity via
 // lv_disp_get_inactive_time(); we just decide when to dim and when to wake.
 static bool g_backlight_on = true;
+static uint32_t g_woke_at_ms = 0;
+bool Page::g_screen_alert = false;
+uint32_t Page::ScreenAwakeMs() { return g_backlight_on ? millis() - g_woke_at_ms : 0; }
 
 // Polled every 200 ms. Auto-off (FR19-21) exists to save battery/burn-in during
 // a long recording — when the device sits on a table capturing a meeting. When
@@ -21,15 +24,18 @@ static void screen_idle_tick(lv_timer_t* t) {
     bool recording = Page::g_app_recorder_model &&
                      Page::g_app_recorder_model->IsRecording();
     uint32_t inactive = lv_disp_get_inactive_time(NULL);
-    if (recording && inactive >= SCREEN_IDLE_TIMEOUT_MS) {
+    // Dim (never black, #4309) only while recording, idle, and nothing to warn
+    // about. An alert holds the screen at full brightness until it clears.
+    if (recording && inactive >= SCREEN_IDLE_TIMEOUT_MS && !Page::g_screen_alert) {
         if (g_backlight_on) {
-            M5.Display.setBrightness(0);
+            M5.Display.setBrightness(REC_DIM_BRIGHTNESS);
             g_backlight_on = false;
         }
     } else {
         if (!g_backlight_on) {
             M5.Display.setBrightness(Page::GetCurrentBrightness());
             g_backlight_on = true;
+            g_woke_at_ms   = millis();
         }
     }
 }

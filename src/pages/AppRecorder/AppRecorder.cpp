@@ -3,6 +3,8 @@
 #include "../../net/RecorderServer.h"
 #include "../../diag/CrashLog.h"
 #include <SD.h>
+#include "../AppSettings/AppSettings.h"
+#include "config.h"
 
 using namespace Page;
 
@@ -18,7 +20,7 @@ void AppRecorder::onViewLoad() {
     View.Create(_root);
 
     AttachEvent(_root);
-    AttachEvent(View.ui.btn_record,   LV_EVENT_CLICKED);
+    AttachEvent(View.ui.btn_record,   LV_EVENT_ALL);  // press/hold/short-click
     AttachEvent(View.ui.btn_menu,     LV_EVENT_CLICKED);
     AttachEvent(View.ui.btn_to_files, LV_EVENT_CLICKED);
 
@@ -33,11 +35,16 @@ void AppRecorder::onViewDidLoad() { LV_LOG_USER(__func__); }
 void AppRecorder::onViewWillAppear() {
     LV_LOG_USER(__func__);
     timer = lv_timer_create(onTimerUpdate, 33, this);  // mic DMA cadence
+    pulse_timer = lv_timer_create(onPulse, 250, this); // recording glow / alert flash
 }
 
 void AppRecorder::onViewDidAppear()    { LV_LOG_USER(__func__); }
 void AppRecorder::onViewWillDisappear(){ LV_LOG_USER(__func__); }
-void AppRecorder::onViewDidDisappear() { LV_LOG_USER(__func__); lv_timer_del(timer); }
+void AppRecorder::onViewDidDisappear() {
+    LV_LOG_USER(__func__);
+    lv_timer_del(timer);
+    if (pulse_timer) { lv_timer_del(pulse_timer); pulse_timer = nullptr; }
+}
 
 void AppRecorder::onViewUnload() {
     LV_LOG_USER(__func__);
@@ -138,11 +145,33 @@ void AppRecorder::Update() {
             Net::Server.setRecording(false);
         }
         View.SetError(Model()->FaultMsg());
+        g_screen_alert = true;   // wake the screen: a stopped recording must be seen
         last_sec = 0;
         return;
     }
 
     if (!Model()->IsRecording()) {
+        // Auto-resume (#4309): the device restarted while a recording was live
+        // (black box says so). The operator never pressed Stop, so carry on
+        // recording into a new file instead of leaving a silently idle device.
+        // The cut-off file is valid to its last 5 s header flush and uploads as
+        // usual. Once per boot, and only if that capture had run >= 60 s, so a
+        // crash AT start can't become a record-crash-reboot loop.
+        static bool resume_checked = false;
+        if (!resume_checked) {
+            resume_checked = true;
+            if (Diag::DiedWhileRecording() && Diag::DiedRecordingSecs() >= 60 && !StorageFull()) {
+                last_sec = 0;
+                if (Model()->StartRecording()) {
+                    Net::Server.setRecording(true);
+                    View.SetRecording(0);
+                    Serial.printf("[REC] AUTO-RESUME after restart (prior capture %us)\n",
+                                  (unsigned)Diag::DiedRecordingSecs());
+                    return;
+                }
+            }
+        }
+
         // Test/ops: a remote POST /api/record?secs=N starts a fixed-duration
         // capture here. Consumed only while idle, and only after the request has
         // aged enough for its HTTP 200 to drain (the radio dies once we start).
@@ -187,26 +216,10 @@ void AppRecorder::Update() {
     // drains it to SD). This never blocks on SD or the bus.
     Model()->CaptureChunk();
 
-    // SAFETY CAP (#1679): hard maximum recording duration. A "forgot to stop"
-    // runaway reached 4.5 h — 3.4x past the ~79 min the device had ever been
-    // tested to — and PANIC'd. Auto-save well before that untested territory via
-    // the normal clean drain/finalise path (no audio lost). Applies to EVERY
-    // recording, unlike auto_stop_at_ms which only bounds remote fixed-duration
-    // captures. Uses seconds derived from bytes actually persisted (FR19).
-    uint32_t rec_secs = Model()->RecordingSeconds();
-    if (rec_secs >= REC_MAX_SECONDS) {
-        auto_stop_at_ms = 0;   // a safety stop cancels any remote deadline too
-        Model()->StopRecording();
-        Net::Server.setRecording(false);
-        Net::Server.requestUpload();
-        View.SetSaved(Model()->LastFilename(), rec_secs);
-        last_sec = 0;
-        Serial.printf("[REC] SAFETY: max duration %us reached — auto-saved %s\n",
-                      (unsigned)REC_MAX_SECONDS, Model()->LastFilename());
-        Serial.flush();
-        return;
-    }
-
+    // No duration cap (#4309): a recording runs until the operator presses Stop.
+    // The old 2 h REC_MAX_SECONDS auto-stop cut meetings off mid-sentence. What
+    // remains: the WAV uint32 ceiling (writer, ~36 h at 32 KB/s), storage-full,
+    // critical battery, and auto-resume after a crash (idle branch above).
     // Remote fixed-duration capture: stop ourselves at the deadline. The radio is
     // off, so nothing can tell us to stop — this is the only way out.
     if (auto_stop_at_ms && (int32_t)(millis() - auto_stop_at_ms) >= 0) {
@@ -229,7 +242,24 @@ void AppRecorder::Update() {
         // Record supply state into the black box on the poll we already do here,
         // so the capture path pays for no extra I2C. min_vbat across the capture
         // is what would expose a supply dip behind a restart.
-        Diag::TickPower(pm.SampleBatteryMv(), pm.AxpBatIsCharging());
+        uint16_t mv  = pm.SampleBatteryMv();
+        uint8_t  chg = pm.AxpBatIsCharging();
+        Diag::TickPower(mv, chg);
+        // Low-battery warning (#4309): full brightness + flashing banner while
+        // there's still time to plug in. Not while charging (chg==1).
+        uint8_t pct = mv ? AppPowerModel::BatteryPercentFromMv(mv) : 100;
+        if (mv && chg != 1 && pct <= REC_LOW_BATT_WARN_PCT) {
+            if (!View.AlertActive()) {
+                char msg[48];
+                snprintf(msg, sizeof(msg), "BATTERY LOW %u%% - plug in", (unsigned)pct);
+                View.SetAlert(msg);
+                g_screen_alert = true;
+                Serial.printf("[REC] low battery warning %u%% (%umV)\n", (unsigned)pct, (unsigned)mv);
+            }
+        } else if (View.AlertActive()) {
+            View.ClearAlert();
+            g_screen_alert = false;
+        }
         if (pm.IsCriticalBattery()) {
             Serial.println("[REC] CRITICAL BATTERY — auto-save + shutdown");
             Model()->StopRecording();
@@ -257,14 +287,70 @@ void AppRecorder::onTimerUpdate(lv_timer_t* timer) {
     instance->Update();
 }
 
+bool AppRecorder::DoStart() {
+    if (!Model()) return false;
+    if (StorageFull()) { View.SetStorageFull(); return false; }
+    last_sec = 0;
+    if (Model()->StartRecording()) {
+        g_screen_alert = false;
+        Net::Server.setRecording(true);
+        View.SetRecording(0);
+        return true;
+    }
+    View.SetError(Model()->HasFault() ? Model()->FaultMsg() : "SD card error");
+    return false;
+}
+
+void AppRecorder::DoStop() {
+    if (!Model() || !Model()->IsRecording()) return;
+    auto_stop_at_ms = 0;   // a manual stop cancels any remote deadline
+    Model()->StopRecording();
+    Net::Server.setRecording(false);
+    Net::Server.requestUpload();
+    View.ClearAlert();
+    g_screen_alert = false;
+    View.SetSaved(Model()->LastFilename(), last_sec);
+}
+
+void AppRecorder::onPulse(lv_timer_t* t) {
+    AppRecorder* self = (AppRecorder*)t->user_data;
+    if (self->Model() && (self->Model()->IsRecording() || self->View.AlertActive()))
+        self->View.PulseStep();
+}
+
 void AppRecorder::onEvent(lv_event_t* event) {
     AppRecorder* instance = (AppRecorder*)lv_event_get_user_data(event);
     LV_ASSERT_NULL(instance);
 
     lv_obj_t* obj        = lv_event_get_current_target(event);
     lv_event_code_t code = lv_event_get_code(event);
-    if (code != LV_EVENT_CLICKED) return;
 
+    if (obj == instance->View.ui.btn_record) {
+        if (!instance->Model()) return;
+        if (instance->Model()->IsRecording()) {
+            // Hold-to-stop. A press that lands on a dimmed screen (or within 1 s
+            // of it waking) is a wake touch and never arms the stop.
+            if (code == LV_EVENT_PRESSED) {
+                instance->holding = Page::ScreenAwakeMs() >= 1000;
+                instance->hold_start_ms = millis();
+                if (instance->holding) instance->View.SetHoldHint(true);
+            } else if (code == LV_EVENT_PRESSING && instance->holding &&
+                       millis() - instance->hold_start_ms >= REC_STOP_HOLD_MS) {
+                instance->holding = false;
+                instance->DoStop();
+            } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+                if (instance->holding) instance->View.SetHoldHint(false);
+                instance->holding = false;
+            }
+            return;
+        }
+        // Idle: a plain tap starts. SHORT_CLICKED is never sent after a long
+        // press, so the release of a hold-to-stop can't restart recording.
+        if (code == LV_EVENT_SHORT_CLICKED) instance->DoStart();
+        return;
+    }
+
+    if (code != LV_EVENT_CLICKED) return;
     if (obj == instance->View.ui.btn_menu) {
         instance->_Manager->Replace("Pages/HomeMenu");
         return;
@@ -272,30 +358,5 @@ void AppRecorder::onEvent(lv_event_t* event) {
     if (obj == instance->View.ui.btn_to_files) {
         instance->_Manager->Replace("Pages/AppFiles");
         return;
-    }
-    if (obj == instance->View.ui.btn_record) {
-        if (!instance->Model()) return;
-        if (instance->Model()->IsRecording()) {
-            instance->auto_stop_at_ms = 0;   // a manual stop cancels any remote deadline
-            instance->Model()->StopRecording();
-            Net::Server.setRecording(false);
-            Net::Server.requestUpload();
-            instance->View.SetSaved(instance->Model()->LastFilename(),
-                                    instance->last_sec);
-        } else {
-            if (instance->StorageFull()) {
-                instance->View.SetStorageFull();
-                return;
-            }
-            instance->last_sec = 0;
-            if (instance->Model()->StartRecording()) {
-                Net::Server.setRecording(true);
-                instance->View.SetRecording(0);
-            } else {
-                instance->View.SetError(instance->Model()->HasFault()
-                                            ? instance->Model()->FaultMsg()
-                                            : "SD card error");
-            }
-        }
     }
 }

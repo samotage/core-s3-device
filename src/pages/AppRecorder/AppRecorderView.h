@@ -18,6 +18,14 @@ class AppRecorderView {
     void SetError(const char* msg);
     void SetStorageFull();
     void SetLevel(uint8_t level);  // 0..100
+    // Recording glow (#4309): one step of the slow red "breathing" shadow on the
+    // Stop button. Called from a 250 ms timer — 8 steps per 2 s breath, so the
+    // shared LCD/SD bus sees ~4 small redraws/s, never a per-frame animation.
+    void PulseStep();
+    void SetHoldHint(bool holding);    // "Keep holding..." while the stop hold runs
+    void SetAlert(const char* msg);    // flashing red banner (low battery etc.)
+    void ClearAlert();
+    bool AlertActive() const { return alert_on_; }
 
    public:
     struct {
@@ -30,7 +38,13 @@ class AppRecorderView {
         lv_obj_t* label_status;
         lv_obj_t* btn_menu;
         lv_obj_t* btn_to_files;  // shown when storage full
+        lv_obj_t* label_rec;     // red "REC" over the timer while recording
     } ui;
+
+   private:
+    uint8_t pulse_step_ = 0;
+    bool    alert_on_   = false;
+   public:
 
     StatusBar status_bar;
 };

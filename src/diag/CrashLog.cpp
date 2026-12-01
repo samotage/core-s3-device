@@ -172,5 +172,6 @@ void MarkRecordingStop() {
 const char* BootSummary() { return s_summary; }
 
 bool DiedWhileRecording() { return s_prev_valid && s_prev.was_recording != 0; }
+uint32_t DiedRecordingSecs() { return DiedWhileRecording() ? s_prev.rec_secs : 0; }
 
 }  // namespace Diag

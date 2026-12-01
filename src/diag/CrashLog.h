@@ -71,6 +71,8 @@ const char* BootSummary();
 // True when the previous boot ended with a capture still live — i.e. the device
 // died mid-meeting rather than being stopped.
 bool DiedWhileRecording();
+// How far that capture got (seconds) — 0 when it didn't die recording.
+uint32_t DiedRecordingSecs();
 
 }  // namespace Diag
 

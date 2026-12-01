@@ -39,6 +39,15 @@
 // --- Recorder standalone experience ---------------------------------------
 // Screen auto-off timeout (FR19): backlight off after this many ms idle.
 #define SCREEN_IDLE_TIMEOUT_MS 60000
+// While recording the screen dims to this instead of going black (#4309): a
+// black screen read as "dead / not recording". LCD power tracks backlight level,
+// not pixel content, so a low level keeps most of the saving. Not yet measured.
+#define REC_DIM_BRIGHTNESS 24
+// Stop needs a deliberate hold (ms) — a tap or bump can't end a meeting.
+#define REC_STOP_HOLD_MS 1000
+// Low-battery warning during a recording: screen to full + flashing banner.
+// Above CRITICAL_BATTERY_PERCENT, which auto-saves.
+#define REC_LOW_BATT_WARN_PCT 15
 
 // Status bar refresh cadence (NFR2): >= 5s. Picked to not disrupt mic DMA.
 #define STATUS_BAR_REFRESH_MS  5000
@@ -55,12 +64,7 @@
 // Default brightness on boot (Settings page overrides at runtime).
 #define DEFAULT_BRIGHTNESS 180
 
-// Maximum recording duration — hard safety cap (#1679). Until 2026-08-04 the
-// device had never recorded past ~79 min; a "forgot to stop" 4.5 h runaway then
-// hit a firmware PANIC. This ceiling auto-saves long before that untested
-// territory via the normal clean drain/finalise path (no audio lost). It sits
-// far above any real meeting yet well below the observed 4.5 h failure. A soak
-// test that legitimately needs to exceed it must raise this define.
-#define REC_MAX_SECONDS 7200   // 2 h
+// REC_MAX_SECONDS (2 h auto-stop, #1679) removed in #4309: a recording runs
+// until Stop. Long-run safety now = WAV size ceiling + auto-resume on restart.
 
 #endif  // __CONFIG_H

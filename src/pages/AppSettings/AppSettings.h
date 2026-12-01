@@ -10,6 +10,9 @@ namespace Page {
 // Used by main.cpp on boot via GetCurrentBrightness().
 extern uint8_t g_app_brightness;
 uint8_t GetCurrentBrightness();
+// Screen state shared with App.cpp's idle-dim tick (#4309).
+extern bool g_screen_alert;   // true -> keep full brightness (low battery, fault)
+uint32_t ScreenAwakeMs();     // ms since the backlight came back to full; 0 while dimmed
 
 class AppSettings : public PageBase {
    public:

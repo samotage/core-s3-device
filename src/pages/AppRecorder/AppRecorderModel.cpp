@@ -171,8 +171,8 @@ void AppRecorderModel::WriterLoop() {
             }
             bytes_written += w;
 
-            // uint32 WAV-header guard (#1679). REC_MAX_SECONDS caps duration long
-            // before this, but never let bytes_written run past the point where the
+            // uint32 WAV-header guard (#1679). With no duration cap (#4309) this is
+            // the long-run ceiling (~36 h): never let bytes_written run past the point where the
             // uint32 size fields would overflow — fault-stop and finalise cleanly
             // instead of writing a corrupt header.
             if (bytes_written >= REC_WAV_MAX_BYTES) {

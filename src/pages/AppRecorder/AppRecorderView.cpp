@@ -30,11 +30,19 @@ void AppRecorderView::Create(lv_obj_t* root) {
     lv_obj_align(ui.img_logo, LV_ALIGN_TOP_MID, 0, StatusBar::HEIGHT_PX + 14);
     lv_obj_clear_flag(ui.img_logo, LV_OBJ_FLAG_CLICKABLE);
 
-    // Timer (recording only) — positioned between logo and record button.
+    // Recording state (#4309): the logo gives way to a red "REC" and a large
+    // timer, so "is it recording?" reads from across a table.
+    ui.label_rec = lv_label_create(root);
+    lv_obj_set_style_text_color(ui.label_rec, COL_RED, 0);
+    lv_obj_set_style_text_font(ui.label_rec, &lv_font_montserrat_22, 0);
+    lv_obj_align(ui.label_rec, LV_ALIGN_TOP_MID, 0, StatusBar::HEIGHT_PX + 18);
+    lv_label_set_text(ui.label_rec, "REC");
+    lv_obj_add_flag(ui.label_rec, LV_OBJ_FLAG_HIDDEN);
+
     ui.label_timer = lv_label_create(root);
     lv_obj_set_style_text_color(ui.label_timer, COL_OFFWHITE, 0);
-    lv_obj_set_style_text_font(ui.label_timer, &lv_font_montserrat_22, 0);
-    lv_obj_align(ui.label_timer, LV_ALIGN_TOP_MID, 0, StatusBar::HEIGHT_PX + 116);
+    lv_obj_set_style_text_font(ui.label_timer, &lv_font_montserrat_48, 0);
+    lv_obj_align(ui.label_timer, LV_ALIGN_TOP_MID, 0, StatusBar::HEIGHT_PX + 52);
     lv_label_set_text(ui.label_timer, "");
     lv_obj_add_flag(ui.label_timer, LV_OBJ_FLAG_HIDDEN);
 
@@ -58,6 +66,9 @@ void AppRecorderView::Create(lv_obj_t* root) {
     lv_obj_set_style_bg_color(ui.btn_record, COL_COPPER_D, LV_STATE_PRESSED);
     lv_obj_set_style_border_width(ui.btn_record, 0, 0);
     lv_obj_set_style_shadow_width(ui.btn_record, 0, 0);
+    lv_obj_set_style_shadow_color(ui.btn_record, COL_RED, 0);
+    lv_obj_set_style_shadow_spread(ui.btn_record, 3, 0);
+    lv_obj_set_style_shadow_opa(ui.btn_record, LV_OPA_0, 0);
 
     ui.label_btn = lv_label_create(ui.btn_record);
     lv_label_set_text(ui.label_btn, "Record");
@@ -102,12 +113,22 @@ void AppRecorderView::Create(lv_obj_t* root) {
     }
 }
 
+// mm:ss under an hour, h:mm:ss after — recordings are uncapped now (#4309).
+static void set_elapsed(lv_obj_t* l, uint32_t s) {
+    if (s >= 3600) lv_label_set_text_fmt(l, "%u:%02u:%02u", s / 3600, (s / 60) % 60, s % 60);
+    else           lv_label_set_text_fmt(l, "%02u:%02u", s / 60, s % 60);
+}
+
 void AppRecorderView::Delete() {
     status_bar.Detach();
 }
 
 void AppRecorderView::SetIdle() {
     lv_obj_set_style_bg_color(ui.btn_record, COL_COPPER, 0);
+    lv_obj_set_style_shadow_width(ui.btn_record, 0, 0);
+    lv_obj_set_style_shadow_opa(ui.btn_record, LV_OPA_0, 0);
+    lv_obj_clear_flag(ui.img_logo, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(ui.label_rec, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(ui.label_btn, "Record");
     lv_obj_set_style_text_color(ui.label_btn, COL_BG, 0);
     lv_obj_clear_state(ui.btn_record, LV_STATE_DISABLED);
@@ -125,11 +146,51 @@ void AppRecorderView::SetIdle() {
 // #1679).
 void AppRecorderView::SetRecording(uint32_t seconds) {
     lv_obj_set_style_bg_color(ui.btn_record, COL_RED, 0);
-    lv_label_set_text(ui.label_btn, "Stop");
+    lv_obj_set_style_shadow_width(ui.btn_record, 26, 0);
+    pulse_step_ = 0;
+    lv_label_set_text(ui.label_btn, "Hold to stop");
     lv_obj_set_style_text_color(ui.label_btn, COL_OFFWHITE, 0);
+    lv_obj_add_flag(ui.img_logo, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(ui.label_rec,   LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(ui.bar_level,   LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(ui.label_timer, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text_fmt(ui.label_timer, "%02u:%02u", seconds / 60, seconds % 60);
+    set_elapsed(ui.label_timer, seconds);
+    if (!alert_on_) lv_label_set_text(ui.label_status, "");
+}
+
+// Triangle wave over 8 steps: shadow opacity 10%..90% and back, ~2 s per breath.
+// lv_obj_set_style_shadow_opa updates an existing local style prop in place —
+// no LVGL pool allocation per step (the #1679 churn concern).
+void AppRecorderView::PulseStep() {
+    static const lv_opa_t kOpa[8] = {25, 70, 120, 170, 220, 170, 120, 70};
+    pulse_step_ = (pulse_step_ + 1) & 7;
+    lv_obj_set_style_shadow_opa(ui.btn_record, kOpa[pulse_step_], 0);
+    // REC label blinks with the breath (on 6 of 8 steps) — visible, not frantic.
+    if (pulse_step_ == 0) lv_obj_add_flag(ui.label_rec, LV_OBJ_FLAG_HIDDEN);
+    if (pulse_step_ == 2) lv_obj_clear_flag(ui.label_rec, LV_OBJ_FLAG_HIDDEN);
+    // Alert banner flashes on the same tick.
+    if (alert_on_) {
+        bool show = (pulse_step_ & 1) == 0;
+        lv_obj_set_style_text_opa(ui.label_status, show ? LV_OPA_COVER : LV_OPA_20, 0);
+    }
+}
+
+void AppRecorderView::SetHoldHint(bool holding) {
+    lv_label_set_text(ui.label_btn, holding ? "Keep holding..." : "Hold to stop");
+}
+
+void AppRecorderView::SetAlert(const char* msg) {
+    alert_on_ = true;
+    lv_obj_set_style_text_color(ui.label_status, COL_RED, 0);
+    lv_obj_set_style_text_font(ui.label_status, &lv_font_montserrat_16, 0);
+    lv_label_set_text(ui.label_status, msg);
+}
+
+void AppRecorderView::ClearAlert() {
+    if (!alert_on_) return;
+    alert_on_ = false;
+    lv_obj_set_style_text_opa(ui.label_status, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_font(ui.label_status, &lv_font_montserrat_14, 0);
     lv_label_set_text(ui.label_status, "");
 }
 
@@ -138,7 +199,7 @@ void AppRecorderView::SetRecording(uint32_t seconds) {
 // small label realloc per second (vs re-setting colours/text/flags every tick)
 // is the LVGL-pool-pressure mitigation for the long-recording PANIC (#1679).
 void AppRecorderView::SetTimer(uint32_t seconds) {
-    lv_label_set_text_fmt(ui.label_timer, "%02u:%02u", seconds / 60, seconds % 60);
+    set_elapsed(ui.label_timer, seconds);
 }
 
 void AppRecorderView::SetSaved(const char* filename, uint32_t seconds) {

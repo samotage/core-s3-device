@@ -31,6 +31,9 @@ class AppRecorder : public PageBase {
     void AttachEvent(lv_obj_t* obj, lv_event_code_t code);
     static void onTimerUpdate(lv_timer_t* timer);
     static void onEvent(lv_event_t* event);
+    static void onPulse(lv_timer_t* t);
+    bool DoStart();   // shared by tap, serial, auto-resume
+    void DoStop();    // hold-to-stop + serial
 
    private:
     AppRecorderView View;
@@ -40,6 +43,11 @@ class AppRecorder : public PageBase {
     // Deadline (millis) for a remotely-requested fixed-duration capture; 0 = the
     // capture is user-driven and runs until the button is pressed.
     uint32_t auto_stop_at_ms;
+    // Hold-to-stop (#4309): a tap can't end a meeting; Stop needs a deliberate
+    // REC_STOP_HOLD_MS press on a screen that was already awake.
+    lv_timer_t* pulse_timer = nullptr;
+    uint32_t hold_start_ms  = 0;
+    bool     holding        = false;
 };
 
 }  // namespace Page
