@@ -1,5 +1,6 @@
 #include "AppSettings.h"
 #include "../../net/RecorderServer.h"
+#include <WiFi.h>
 
 using namespace Page;
 
@@ -123,10 +124,21 @@ void AppSettings::onMenu(lv_event_t* e) {
 // capture nothing; text is only re-set when it changes.
 void AppSettings::RefreshRemote() {
     Net::RemoteStatus rs = Net::Server.remote().status();
-    String t = "Remote upload\n";
-    if (!rs.has_token)           t += "Token: none - open pairing in Headspace, tap Pair";
-    else if (rs.token_rejected)  t += "Token ..." + rs.token_last4 + ": REJECTED - re-pair";
-    else                         t += "Token ..." + rs.token_last4 + "  issued " + rs.issued_at.substring(0, 16);
+    // Network first (#4309): Sam needs to see WHICH network it's on (home vs
+    // phone hotspot) and whether uploads go over the LAN or the internet.
+    String ssid = Net::Server.netName();
+    String t;
+    if (ssid.length()) {
+        t = "WiFi: " + ssid + "  (" + String(WiFi.RSSI()) + " dBm)\n";
+        t += Net::Server.headspaceOnLan() ? "Uploads: Headspace on this network\n"
+                                          : "Uploads: via internet (remote)\n";
+    } else {
+        t = "WiFi: not connected (trying home, then phone)\n";
+        t += "Uploads: waiting for WiFi\n";
+    }
+    if (!rs.has_token)           t += "Paired: NO - open pairing in Headspace, tap Pair";
+    else if (rs.token_rejected)  t += "Paired: REVOKED ..." + rs.token_last4 + " - re-pair";
+    else                         t += "Paired: yes ..." + rs.token_last4 + "  " + rs.issued_at.substring(0, 16);
     t += "\n";
     if (rs.pair_pending)               t += "Pairing...";
     else if (rs.last_result.length())  t += "Last: " + rs.last_result;

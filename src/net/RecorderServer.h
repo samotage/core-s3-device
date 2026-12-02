@@ -52,6 +52,7 @@ class RecorderServer {
     bool consumeRecordRequest(uint32_t& secs);
     bool wifiConnected();
     String netName();             // SSID currently associated ("" when not)
+    bool headspaceOnLan() { return upload_url.length() > 0; }  // Settings: route shown
     String hostUrl();             // "http://core-s3.local"
     UploadStatus uploadStatus();  // snapshot for the status bar counter
     RemoteUploader& remote() { return remote_; }  // Settings page: status + Pair
