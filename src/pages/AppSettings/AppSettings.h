@@ -35,7 +35,13 @@ class AppSettings : public PageBase {
         lv_obj_t* label_brightness;
         lv_obj_t* slider_brightness;
         lv_obj_t* btn_menu;
-        lv_obj_t* label_remote;   // "Remote upload" status (#4309)
+        // #4309: network + pairing cards
+        lv_obj_t* label_ssid;
+        lv_obj_t* label_rssi;
+        lv_obj_t* chip_route;     // Home LAN / Internet / Offline
+        lv_obj_t* chip_pair;      // PAIRED / NOT PAIRED / REVOKED / PAIRING...
+        lv_obj_t* label_token;
+        lv_obj_t* label_last;
         lv_obj_t* btn_pair;
     } ui;
     lv_timer_t* remote_timer = nullptr;  // 1 s status refresh while the page is up

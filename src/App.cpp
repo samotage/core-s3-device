@@ -40,9 +40,21 @@ static void screen_idle_tick(lv_timer_t* t) {
     }
 }
 
+static PageManager* s_manager = nullptr;
+
+// Bench (#4309): /api/page?name=AppSettings — switch page without a finger on
+// the glass so /api/screen can capture it. Refused while recording.
+bool App_BenchGoto(const char* name) {
+    if (!s_manager || !name || !*name) return false;
+    if (Page::g_app_recorder_model && Page::g_app_recorder_model->IsRecording()) return false;
+    String path = String("Pages/") + name;
+    return s_manager->Replace(path.c_str());
+}
+
 void App_Init() {
     static AppFactory factory;
     static PageManager manager(&factory);
+    s_manager = &manager;
 
     // FR35: instantiate the app-level recorder model singleton.
     static Page::AppRecorderModel s_recorder_model;

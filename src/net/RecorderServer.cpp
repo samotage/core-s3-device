@@ -9,6 +9,7 @@
 #include "lvgl.h"
 #include "../pages/_widgets/StatusBar.h"
 #include "../diag/CrashLog.h"
+#include "../App.h"
 #include "../pages/AppPower/AppPowerModel.h"
 
 // Shared SPI-bus mutex (created in m5gfx_lvgl_init). The CoreS3 LCD and SD card
@@ -298,6 +299,32 @@ void RecorderServer::routes() {
     // LAN so a mid-meeting restart can be diagnosed without a serial cable — the
     // exact gap that left the 2026-07-17 REC_032/033 cut-offs unexplained.
     server.on("/api/diag", HTTP_GET, [this]() { handleDiag(); });
+    // Bench: GET /api/screen -> raw RGB565 (big-endian, LV_COLOR_16_SWAP) of the
+    // active screen, 320x240. Lets the UI be checked without eyes on the device.
+    // Runs on the LVGL task (loop() shares it), buffer in PSRAM, freed after.
+    server.on("/api/page", HTTP_POST, [this]() {
+        bool ok = App_BenchGoto(server.arg("name").c_str());
+        server.send(ok ? 200 : 409, "text/plain", ok ? "ok" : "refused");
+    });
+    server.on("/api/screen", HTTP_GET, [this]() {
+        lv_obj_t* scr = lv_scr_act();
+        uint32_t need = lv_snapshot_buf_size_needed(scr, LV_IMG_CF_TRUE_COLOR);
+        uint8_t* buf = (uint8_t*)heap_caps_malloc(need, MALLOC_CAP_SPIRAM);
+        if (!buf) { server.send(503, "text/plain", "no psram"); return; }
+        lv_img_dsc_t dsc;
+        if (lv_snapshot_take_to_buf(scr, LV_IMG_CF_TRUE_COLOR, &dsc, buf, need) != LV_RES_OK) {
+            heap_caps_free(buf); server.send(500, "text/plain", "snapshot failed"); return;
+        }
+        server.sendHeader("X-Width", String(dsc.header.w));
+        server.sendHeader("X-Height", String(dsc.header.h));
+        server.setContentLength(dsc.data_size);
+        server.send(200, "application/octet-stream", "");
+        for (uint32_t o = 0; o < dsc.data_size; o += 4096) {
+            uint32_t n = dsc.data_size - o; if (n > 4096) n = 4096;
+            server.client().write(buf + o, n);
+        }
+        heap_caps_free(buf);
+    });
     // Test/ops: POST /api/record?secs=N — start a fixed-duration capture that
     // auto-stops. The radio dies for the duration, so N is committed up front.
     server.on("/api/record", HTTP_POST, [this]() {
