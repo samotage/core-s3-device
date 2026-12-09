@@ -67,6 +67,10 @@ void MarkRecordingStop();                          // clean stop — clears was_
 
 // One-line summary of THIS boot ("BOOT #12 reason=PANIC | DIED MID-RECORDING ...").
 const char* BootSummary();
+const char* ResetReason();   // "PANIC", "TASK_WDT", ... for this boot
+// This boot follows a crash-class reset (PANIC / *WDT / BROWNOUT), not a power-on,
+// a deliberate esp_restart() or an external reset.
+bool CrashReset();
 
 // True when the previous boot ended with a capture still live — i.e. the device
 // died mid-meeting rather than being stopped.

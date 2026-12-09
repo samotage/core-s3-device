@@ -47,6 +47,13 @@ void AppRecorderView::Create(lv_obj_t* root) {
     lv_obj_add_flag(ui.label_timer, LV_OBJ_FLAG_HIDDEN);
 
     // VU bar (recording only).
+    ui.label_note = lv_label_create(root);
+    lv_obj_set_style_text_color(ui.label_note, COL_COPPER, 0);
+    lv_obj_set_style_text_font(ui.label_note, &lv_font_montserrat_14, 0);
+    lv_obj_align(ui.label_note, LV_ALIGN_TOP_MID, 0, StatusBar::HEIGHT_PX + 118);
+    lv_label_set_text(ui.label_note, "");
+    lv_obj_add_flag(ui.label_note, LV_OBJ_FLAG_HIDDEN);
+
     ui.bar_level = lv_bar_create(root);
     lv_obj_set_size(ui.bar_level, 200, 6);
     lv_obj_align(ui.bar_level, LV_ALIGN_TOP_MID, 0, StatusBar::HEIGHT_PX + 144);
@@ -124,6 +131,7 @@ void AppRecorderView::Delete() {
 }
 
 void AppRecorderView::SetIdle() {
+    SetNote("");    // a restart note belongs to the capture that just ended
     lv_obj_set_style_bg_color(ui.btn_record, COL_COPPER, 0);
     lv_obj_set_style_shadow_width(ui.btn_record, 0, 0);
     lv_obj_set_style_shadow_opa(ui.btn_record, LV_OPA_0, 0);
@@ -156,6 +164,15 @@ void AppRecorderView::SetRecording(uint32_t seconds) {
     lv_obj_clear_flag(ui.label_timer, LV_OBJ_FLAG_HIDDEN);
     set_elapsed(ui.label_timer, seconds);
     if (!alert_on_) lv_label_set_text(ui.label_status, "");
+}
+
+// Restart note (#4961): its own label between the timer and the level bar, so it
+// never sits under the Stop button and never fights the alert line. Set once.
+void AppRecorderView::SetNote(const char* msg) {
+    snprintf(note_, sizeof(note_), "%s", msg ? msg : "");
+    lv_label_set_text(ui.label_note, note_);
+    if (note_[0]) lv_obj_clear_flag(ui.label_note, LV_OBJ_FLAG_HIDDEN);
+    else          lv_obj_add_flag(ui.label_note, LV_OBJ_FLAG_HIDDEN);
 }
 
 // Triangle wave over 8 steps: shadow opacity 10%..90% and back, ~2 s per breath.

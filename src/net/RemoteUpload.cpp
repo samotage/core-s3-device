@@ -438,4 +438,86 @@ RemoteResult RemoteUploader::upload(const String& name, fs::File& file, size_t s
     return st < 0 ? RU_FAILED : on_bad(st, body);
 }
 
+// ── crash report (#4961) ──
+
+RemoteResult RemoteUploader::sendCrash(const String& lan_host, uint16_t lan_port,
+                                       const String& report_id, const String& json,
+                                       fs::File* core, size_t core_size,
+                                       const volatile bool* abort_flag) {
+    if (token_.length() == 0) return RU_NO_TOKEN;
+    const bool lan = lan_host.length() > 0;
+    String host = lan_host;
+    uint16_t port = lan_port;
+    if (!lan) {
+        if (rejected_) return RU_TOKEN_REJECTED;
+        if (time(nullptr) < TIME_SANE_EPOCH) return RU_NO_TIME;
+        if (!parse_https(base_url_, host, port)) return RU_NO_TOKEN;
+    }
+    const String host_hdr = host + ":" + String(port);
+    const String auth     = "Authorization: Bearer " + token_ + "\r\n";
+
+    WiFiClient plain;
+    WiFiClientSecure tls;
+    Client* c = &plain;
+    if (!lan) {
+        tls.setCACert(kIsrgRoots);
+        tls.setHandshakeTimeout(20);
+        tls.setTimeout(IO_TIMEOUT_MS / 1000);
+        c = &tls;
+    }
+    auto ensure = [&]() -> bool {
+        if (c->connected()) return true;
+        c->stop();
+        return lan ? plain.connect(host.c_str(), port, 2500) : tls.connect(host.c_str(), port);
+    };
+
+    String body;
+    bool keep = true;
+
+    // R1 — the report. 201 new, 200 duplicate: both mean Headspace has it.
+    if (!ensure()) return RU_FAILED;
+    send_head(*c, "POST", host_hdr, "/api/recorder/crash-reports", auth, json.length(),
+              "application/json");
+    if (!write_all(*c, (const uint8_t*)json.c_str(), json.length(), abort_flag)) {
+        c->stop();
+        return aborted(abort_flag) ? RU_ABORTED : RU_FAILED;
+    }
+    int st = read_response(*c, body, keep, abort_flag);
+    Serial.printf("[CRASH] R1 %s http=%d %s\n", report_id.c_str(), st, lan ? "LAN" : "remote");
+    if (st != 200 && st != 201) { c->stop(); return RU_FAILED; }
+
+    // R2 — the raw dump, streamed off the card.
+    if (core && core_size > 0) {
+        if (!keep) c->stop();
+        if (!ensure()) return RU_FAILED;
+        send_head(*c, "PUT", host_hdr, "/api/recorder/crash-reports/" + report_id + "/coredump",
+                  auth, core_size, "application/octet-stream");
+        static uint8_t buf[2048];
+        size_t left = core_size;
+        core->seek(0);
+        while (left > 0) {
+            size_t want = left < sizeof(buf) ? left : sizeof(buf);
+            bus_take();
+            int r = core->read(buf, want);
+            bus_give();
+            if (r <= 0 || !write_all(*c, buf, (size_t)r, abort_flag)) {
+                c->stop();
+                return aborted(abort_flag) ? RU_ABORTED : RU_FAILED;
+            }
+            left -= (size_t)r;
+            pump();
+        }
+        st = read_response(*c, body, keep, abort_flag);
+        Serial.printf("[CRASH] R2 %s http=%d written=%ld/%u\n", report_id.c_str(), st,
+                      json_int(body, "bytes_written"), (unsigned)core_size);
+        if ((st != 200 && st != 201) || json_int(body, "bytes_written") != (long)core_size) {
+            c->stop();
+            return RU_FAILED;
+        }
+    }
+    c->stop();
+    setResult(String("Crash report sent ") + report_id);
+    return RU_OK;
+}
+
 }  // namespace Net

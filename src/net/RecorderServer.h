@@ -61,7 +61,9 @@ class RecorderServer {
     WebServer server{80};
     RemoteUploader remote_;       // HTTPS via Funnel when Headspace isn't on this LAN
     bool force_remote_  = false;  // test: use the remote path even on the LAN
-    bool upload_hold_   = false;  // bench: no uploads at all (NVS "up_hold", #4961)
+    bool upload_hold_   = false;
+    bool     crash_pending_  = true;   // re-checked on the card each cycle until empty (#4961)
+    uint32_t crash_retry_at_ = 0;  // bench: no uploads at all (NVS "up_hold", #4961)
     volatile bool recording = false;  // polled mid-transfer to abort for capture
     bool started        = false;  // mDNS + HTTP started (once, on first connect)
     bool upload_pending = false;  // run an upload cycle as soon as idle

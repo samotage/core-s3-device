@@ -26,6 +26,9 @@ class AppRecorderView {
     void SetAlert(const char* msg);    // flashing red banner (low battery etc.)
     void ClearAlert();
     bool AlertActive() const { return alert_on_; }
+    // Steady copper note under the timer (#4961: "Restarted at 17:28 - crash
+    // logged"). Own label, not flashing, independent of alerts. Cleared by SetIdle.
+    void SetNote(const char* msg);
 
    public:
     struct {
@@ -39,11 +42,13 @@ class AppRecorderView {
         lv_obj_t* btn_menu;
         lv_obj_t* btn_to_files;  // shown when storage full
         lv_obj_t* label_rec;     // red "REC" over the timer while recording
+        lv_obj_t* label_note;    // restart note under the timer (#4961)
     } ui;
 
    private:
     uint8_t pulse_step_ = 0;
     bool    alert_on_   = false;
+    char    note_[48]   = {0};
    public:
 
     StatusBar status_bar;

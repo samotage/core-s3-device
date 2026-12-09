@@ -170,6 +170,11 @@ void MarkRecordingStop() {
 }
 
 const char* BootSummary() { return s_summary; }
+const char* ResetReason() { return reason_str(s_reason); }
+bool CrashReset() {
+    return s_reason == ESP_RST_PANIC || s_reason == ESP_RST_INT_WDT || s_reason == ESP_RST_TASK_WDT ||
+           s_reason == ESP_RST_WDT || s_reason == ESP_RST_BROWNOUT;
+}
 
 bool DiedWhileRecording() { return s_prev_valid && s_prev.was_recording != 0; }
 uint32_t DiedRecordingSecs() { return DiedWhileRecording() ? s_prev.rec_secs : 0; }

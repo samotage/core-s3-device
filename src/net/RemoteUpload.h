@@ -64,6 +64,14 @@ class RemoteUploader {
     RemoteResult upload(const String& name, fs::File& file, size_t size,
                         const volatile bool* abort_flag);
 
+    // Crash report (#4961, docs/api/crash-report-api-4961.md): R1 JSON, then R2
+    // raw core dump when core is non-null. lan_host empty -> HTTPS via the Funnel;
+    // otherwise plain HTTP to Headspace on the LAN. Same paths + token either way.
+    // RU_OK only when R1 is 2xx and R2 (if sent) confirms every byte. Never marks
+    // the token rejected: a new endpoint's 401/404 must not stop WAV uploads.
+    RemoteResult sendCrash(const String& lan_host, uint16_t lan_port, const String& report_id,
+                           const String& json, fs::File* core, size_t core_size,
+                           const volatile bool* abort_flag);
     RemoteStatus status() const;
     void setResult(const String& s) { last_result_ = s; last_at_ms_ = millis(); }
 

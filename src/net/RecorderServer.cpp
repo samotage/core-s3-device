@@ -9,6 +9,8 @@
 #include "lvgl.h"
 #include "../pages/_widgets/StatusBar.h"
 #include "../diag/CrashLog.h"
+#include "../diag/CrashReport.h"
+#include "../pages/AppRecorder/AppRecorder.h"
 #include "../App.h"
 #include "../pages/AppPower/AppPowerModel.h"
 #include <esp_core_dump.h>
@@ -264,7 +266,8 @@ void RecorderServer::loop() {
     // would ack a fragment and split the meeting in Headspace.
     if (started && !recording && !Diag::ResumePending() && !upload_hold_ &&
         (upload_pending ||
-         (pending_count_ > 0 && millis() - last_upload > retry_ms))) {
+         (pending_count_ > 0 && millis() - last_upload > retry_ms) ||
+         (crash_pending_ && (int32_t)(millis() - crash_retry_at_) >= 0))) {
         uploadCycle();
     }
 
@@ -438,6 +441,28 @@ void RecorderServer::routes() {
         pending_dirty_ = true;
         server.send(exists ? 200 : 404, "text/plain", exists ? "marked sent\n" : "no such file\n");
     });
+    // Bench (#4961): paint the restart note on the idle recorder screen.
+    server.on("/api/bench/note", HTTP_POST, [this]() {
+        bool ok = AppRecorder_BenchNote(server.arg("msg").c_str());
+        server.send(ok ? 200 : 409, "text/plain", ok ? "note set\n" : "recorder page not idle\n");
+    });
+    // Bench (#4961): deliberate PANIC while idle, to prove the core dump and the
+    // crash report end to end. Refused while recording. Use with upload-hold on.
+    server.on("/api/bench/panic", HTTP_POST, [this]() {
+        if (recording) { server.send(503, "application/json", "{\"error\":\"recording\"}"); return; }
+        server.send(200, "text/plain", "panicking in 500 ms\n");
+        delay(500);
+        Serial.println("[BENCH] deliberate panic");
+        abort();
+    });
+    // Bench: drop every queued crash report (test reports must never reach Headspace).
+    server.on("/api/crash-reports/clear", HTTP_POST, [this]() {
+        if (recording) { server.send(503, "application/json", "{\"error\":\"recording\"}"); return; }
+        int n = 0;
+        String id, json, core;
+        while (CrashReport::NextPending(id, json, core) && n < 50) { CrashReport::Done(id); n++; }
+        server.send(200, "text/plain", String("cleared ") + n + "\n");
+    });
     server.onNotFound([this]() { handleDownload(); });  // /rec/<name>
 }
 
@@ -585,6 +610,13 @@ void RecorderServer::handleDiag() {
             if (sm) heap_caps_free(sm);
             out += "\n";
         }
+    }
+
+    out += "\n== crash reports ==\npending=" + String(CrashReport::PendingCount()) + "\n";
+    {
+        String id, json, core;
+        if (CrashReport::NextPending(id, json, core))
+            out += "oldest: " + json + (core.length() ? "\ncore: " + core : String("")) + "\n";
     }
 
     out += "\n== " DIAG_LOG_PATH " ==\n";
@@ -873,6 +905,37 @@ void RecorderServer::uploadCycle() {
     if (use_remote && !remote_.hasToken()) {  // no route at all — retry next cycle
         fail_streak_++;                       // counts toward the network-rotate threshold
         return;
+    }
+
+    // Crash reports first (#4961): one per cycle, ahead of any WAV. A failure
+    // backs off 5 min and falls through to the WAVs — a missing or broken
+    // Headspace endpoint must never hold the recordings back.
+    if (crash_pending_ && (int32_t)(millis() - crash_retry_at_) >= 0) {
+        String id, json, core_path;
+        if (!CrashReport::NextPending(id, json, core_path)) {
+            crash_pending_ = false;
+        } else {
+            String lh;
+            uint16_t lp = 0;
+            if (!use_remote) lanHostPort(lh, lp);
+            File core;
+            size_t csz = 0;
+            if (core_path.length()) {
+                bus_take();
+                core = SD.open(core_path, FILE_READ);
+                bus_give();
+                csz = core ? core.size() : 0;
+            }
+            RemoteResult r = remote_.sendCrash(lh, lp, id, json, core ? &core : nullptr, csz, &recording);
+            if (core) core.close();
+            if (r == RU_OK) {
+                CrashReport::Done(id);
+                upload_pending = true;   // next report or WAV on the next pass
+                return;
+            }
+            Serial.printf("[CRASH] send %s failed (%d) — retry in 5 min, WAVs continue\n", id.c_str(), (int)r);
+            crash_retry_at_ = millis() + 300000UL;
+        }
     }
 
     // Find the first un-acked, non-empty recording (oldest-first by directory

@@ -5,6 +5,9 @@
 #include "AppRecorderModel.h"
 #include "M5Unified.h"
 
+// Bench hook (#4961): paint the restart note on the idle recorder screen.
+bool AppRecorder_BenchNote(const char* msg);
+
 namespace Page {
 
 class AppRecorder : public PageBase {
@@ -23,6 +26,7 @@ class AppRecorder : public PageBase {
     virtual void onViewDidUnload();
 
    private:
+    friend bool ::AppRecorder_BenchNote(const char* msg);
     AppRecorderModel* Model() { return g_app_recorder_model; }
     void Update();
     void ShowIdle();

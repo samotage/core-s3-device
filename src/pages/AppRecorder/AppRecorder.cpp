@@ -8,6 +8,21 @@
 
 using namespace Page;
 
+// "Restarted at 17:28 - crash logged" (#4961). Lives here, not in the View, so it
+// survives page navigation for the rest of the resumed capture.
+static char s_resume_note[48] = {0};
+static AppRecorder* s_live = nullptr;   // the loaded recorder page, for the bench hook
+
+// Bench (#4961): paint the restart note on the idle recorder screen so its
+// layout can be captured with /api/screen (the radio is off while recording).
+bool AppRecorder_BenchNote(const char* msg) {
+    if (!s_live || !s_live->Model() || s_live->Model()->IsRecording()) return false;
+    if (!msg || !msg[0]) { s_live->ShowIdle(); return true; }   // empty msg: back to idle
+    s_live->View.SetRecording(1048);   // layout preview only; nothing is captured
+    s_live->View.SetNote(msg);
+    return true;
+}
+
 AppRecorder::AppRecorder()
     : timer(nullptr), last_sec(0), last_storage_full(false), auto_stop_at_ms(0) {}
 
@@ -18,6 +33,7 @@ void AppRecorder::onCustomAttrConfig() { LV_LOG_USER(__func__); }
 void AppRecorder::onViewLoad() {
     LV_LOG_USER(__func__);
     View.Create(_root);
+    s_live = this;
 
     AttachEvent(_root);
     AttachEvent(View.ui.btn_record,   LV_EVENT_ALL);  // press/hold/short-click
@@ -49,6 +65,7 @@ void AppRecorder::onViewDidDisappear() {
 void AppRecorder::onViewUnload() {
     LV_LOG_USER(__func__);
     View.Delete();
+    s_live = nullptr;
     // Do NOT call Model()->MicEnd() here. Recording must survive page nav.
 }
 
@@ -71,8 +88,10 @@ void AppRecorder::ShowIdle() {
     if (Model()->IsRecording()) {
         last_sec = Model()->RecordingSeconds();
         View.SetRecording(last_sec);
+        if (s_resume_note[0]) View.SetNote(s_resume_note);
         return;
     }
+    s_resume_note[0] = 0;
     bool present = Model()->IsSDCardPresent();
     if (!present) {
         View.SetError("Insert SD card");
@@ -170,6 +189,14 @@ void AppRecorder::Update() {
                     last_sec = Model()->RecordingSeconds();
                     Net::Server.setRecording(true);
                     View.SetRecording(last_sec);
+                    uint32_t at = Diag::DiedRecordingSecs();
+                    if (at >= 3600)
+                        snprintf(s_resume_note, sizeof(s_resume_note), "Restarted at %lu:%02lu:%02lu - crash logged",
+                                 (unsigned long)(at / 3600), (unsigned long)(at / 60 % 60), (unsigned long)(at % 60));
+                    else
+                        snprintf(s_resume_note, sizeof(s_resume_note), "Restarted at %lu:%02lu - crash logged",
+                                 (unsigned long)(at / 60), (unsigned long)(at % 60));
+                    View.SetNote(s_resume_note);   // dimmed screen still shows it
                     Serial.printf("[REC] AUTO-RESUME after restart (prior capture %us) -> %s%s\n",
                                   (unsigned)Diag::DiedRecordingSecs(), Model()->LastFilename(),
                                   appended ? " (appended)" : " (NEW FILE)");
@@ -310,6 +337,7 @@ bool AppRecorder::DoStart() {
 
 void AppRecorder::DoStop() {
     if (!Model() || !Model()->IsRecording()) return;
+    s_resume_note[0] = 0;
     auto_stop_at_ms = 0;   // a manual stop cancels any remote deadline
     Model()->StopRecording();
     Net::Server.setRecording(false);

@@ -13,6 +13,7 @@
 
 #include "App.h"
 #include "net/RecorderServer.h"
+#include "diag/CrashReport.h"
 #include "diag/CrashLog.h"
 #include "pages/AppSettings/AppSettings.h"
 #include "pages/AppPower/AppPowerModel.h"
@@ -97,6 +98,7 @@ void setup() {
     // App_Init loads the recorder page, which mounts the card, so the boot record
     // can land now. No-ops (and is retried from the loop) if the card isn't up.
     Diag::FlushToSD();
+    CrashReport::Capture();   // queue a crash report for Headspace (#4961)
 
     // WiFi file server so a Headspace agent can pull recordings (no-op offline).
     Net::Server.begin();
@@ -112,6 +114,7 @@ void loop() {
     // boot). Cheap: returns immediately once written. Never runs during a capture
     // because a capture can only start after the card mounts.
     Diag::FlushToSD();
+    CrashReport::Capture();   // no-op once done; retries until the card mounts
 
     delay(10);
 }
