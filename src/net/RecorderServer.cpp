@@ -11,6 +11,9 @@
 #include "../diag/CrashLog.h"
 #include "../App.h"
 #include "../pages/AppPower/AppPowerModel.h"
+#include <esp_core_dump.h>
+#include <Preferences.h>
+#include <esp_partition.h>
 
 // Shared SPI-bus mutex (created in m5gfx_lvgl_init). The CoreS3 LCD and SD card
 // share the SPI bus, so every SD op (writer task, upload reads here) and every
@@ -99,6 +102,7 @@ static int net_count() {
 
 static bool creds_present() { return net_count() > 0; }
 
+static bool is_recording_file(const String& base);  // defined below routes()
 static void bus_take() { if (g_spi_bus_mutex) xSemaphoreTake(g_spi_bus_mutex, portMAX_DELAY); }
 static void bus_give() { if (g_spi_bus_mutex) xSemaphoreGive(g_spi_bus_mutex); }
 
@@ -128,6 +132,11 @@ void RecorderServer::begin() {
         return;
     }
     remote_.begin();  // token from NVS (vended at home; never compiled in)
+    {
+        Preferences p;
+        if (p.begin("recorder", true)) { upload_hold_ = p.getBool("up_hold", false); p.end(); }
+        if (upload_hold_) Serial.println("[NET] upload hold ON (bench) — nothing will upload");
+    }
     WiFi.mode(WIFI_STA);
     WiFi.setHostname(REC_HOSTNAME);
     joinNet(0);
@@ -250,7 +259,10 @@ void RecorderServer::loop() {
     // mDNS above) so a device that arrives home recovers within a minute. No
     // 5-min give-up: a pending file must land eventually, not sit for hours.
     if (fail_streak_ >= 1) retry_ms = 60000UL;      // 1 min after any failure
-    if (started && !recording &&
+    // Diag::ResumePending(): after a mid-recording restart, hold uploads until the
+    // recorder has re-opened (or declined) the cut file (#4961) — pushing it now
+    // would ack a fragment and split the meeting in Headspace.
+    if (started && !recording && !Diag::ResumePending() && !upload_hold_ &&
         (upload_pending ||
          (pending_count_ > 0 && millis() - last_upload > retry_ms))) {
         uploadCycle();
@@ -299,6 +311,33 @@ void RecorderServer::routes() {
     // LAN so a mid-meeting restart can be diagnosed without a serial cable — the
     // exact gap that left the 2026-07-17 REC_032/033 cut-offs unexplained.
     server.on("/api/diag", HTTP_GET, [this]() { handleDiag(); });
+    // Raw ELF core dump from the coredump partition (#4961); ?erase=1 clears it.
+    server.on("/api/coredump", HTTP_GET, [this]() {
+        if (recording) { server.send(503, "application/json", "{\"error\":\"recording\"}"); return; }
+        size_t addr = 0, size = 0;
+        if (server.hasArg("erase")) {
+            esp_err_t e = esp_core_dump_image_erase();
+            server.send(200, "text/plain", e == ESP_OK ? "erased\n" : "erase failed\n");
+            return;
+        }
+        if (esp_core_dump_image_get(&addr, &size) != ESP_OK || size == 0) {
+            server.send(404, "text/plain", "no core dump\n");
+            return;
+        }
+        const esp_partition_t* part = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, nullptr);
+        if (!part) { server.send(500, "text/plain", "no coredump partition\n"); return; }
+        server.setContentLength(size);
+        server.send(200, "application/octet-stream", "");
+        static uint8_t buf[2048];
+        size_t off = addr - part->address;   // image offset inside the partition
+        for (size_t done = 0; done < size;) {
+            size_t n = (size - done < sizeof(buf)) ? size - done : sizeof(buf);
+            if (esp_partition_read(part, off + done, buf, n) != ESP_OK) break;
+            server.sendContent((const char*)buf, n);
+            done += n;
+        }
+    });
     // Bench: GET /api/screen -> raw RGB565 (big-endian, LV_COLOR_16_SWAP) of the
     // active screen, 320x240. Lets the UI be checked without eyes on the device.
     // Runs on the LVGL task (loop() shares it), buffer in PSRAM, freed after.
@@ -376,6 +415,29 @@ void RecorderServer::routes() {
         server.send(200, "application/json",
                     String("{\"force_remote\":") + (force_remote_ ? "true" : "false") + "}");
     });
+    // Bench: hold ALL uploads across reboots (NVS), so a crash/resume test never
+    // lands a test WAV in Headspace (#4961). ?on=1 / ?on=0. Shown in /api/diag.
+    server.on("/api/upload-hold", HTTP_POST, [this]() {
+        upload_hold_ = server.hasArg("on") && server.arg("on") == "1";
+        Preferences p;
+        if (p.begin("recorder", false)) { p.putBool("up_hold", upload_hold_); p.end(); }
+        Serial.printf("[NET] upload hold: %s\n", upload_hold_ ? "ON" : "off");
+        server.send(200, "application/json",
+                    String("{\"upload_hold\":") + (upload_hold_ ? "true" : "false") + "}");
+    });
+    // Bench: mark one recording as already sent so it never uploads (?name=REC_091.wav).
+    server.on("/api/mark-sent", HTTP_POST, [this]() {
+        if (recording) { server.send(503, "application/json", "{\"error\":\"recording\"}"); return; }
+        String name = server.arg("name");
+        if (!is_recording_file(name)) { server.send(400, "text/plain", "bad name\n"); return; }
+        bus_take();
+        bool exists = SD.exists("/" + name);
+        bool acked  = exists && fileAcked(name);
+        if (exists && !acked) ackFile(name);
+        bus_give();
+        pending_dirty_ = true;
+        server.send(exists ? 200 : 404, "text/plain", exists ? "marked sent\n" : "no such file\n");
+    });
     server.onNotFound([this]() { handleDownload(); });  // /rec/<name>
 }
 
@@ -452,7 +514,8 @@ void RecorderServer::handleRoot() {
                 "otageLabs CoreS3 meeting recorder\n"
                 "GET /api/recordings   list recordings (JSON)\n"
                 "GET /rec/<name>       download a WAV\n"
-                "GET /api/diag         boot/crash log (why the last recording stopped)\n");
+                "GET /api/diag         boot/crash log (why the last recording stopped)\n"
+                "GET /api/coredump     raw ELF core dump of the last PANIC (?erase=1 clears)\n");
 }
 
 // Black box readout. Returns this boot's summary followed by the full persisted
@@ -488,8 +551,40 @@ void RecorderServer::handleDiag() {
         out += String("token=") + (rs.has_token ? ("..." + rs.token_last4) : String("absent")) +
                (rs.token_rejected ? " REJECTED" : "") + " issued=" +
                (rs.issued_at.length() ? rs.issued_at : String("-")) + " force_remote=" +
-               (force_remote_ ? "1" : "0") + " clock=" + (now > 1735689600L ? "synced" : "unsynced") +
+               (force_remote_ ? "1" : "0") + " upload_hold=" + (upload_hold_ ? "1" : "0") + " clock=" + (now > 1735689600L ? "synced" : "unsynced") +
                "\nlast=" + (rs.last_result.length() ? rs.last_result : String("-")) + "\n";
+    }
+
+    // Core dump (#4961): a PANIC now leaves an ELF dump in flash. The summary
+    // names the crashing task + PC + backtrace; resolve it with
+    // xtensa-esp32s3-elf-addr2line against the matching firmware.elf. Full dump:
+    // GET /api/coredump (decode with esp-coredump).
+    {
+        out += "\n== coredump ==\n";
+        size_t addr = 0, size = 0;
+        if (esp_core_dump_image_get(&addr, &size) != ESP_OK) {
+            out += "none\n";
+        } else {
+            out += "present size=" + String((uint32_t)size);
+            esp_core_dump_summary_t* sm =
+                (esp_core_dump_summary_t*)heap_caps_malloc(sizeof(esp_core_dump_summary_t), MALLOC_CAP_DEFAULT);
+            if (sm && esp_core_dump_get_summary(sm) == ESP_OK) {
+                char line[160];
+                char sha[17] = {0};
+                memcpy(sha, sm->app_elf_sha256, 16);
+                snprintf(line, sizeof(line), " task=%.16s pc=0x%08lx cause=%lu vaddr=0x%08lx elf=%s\nbt:",
+                         sm->exc_task, (unsigned long)sm->exc_pc,
+                         (unsigned long)sm->ex_info.exc_cause, (unsigned long)sm->ex_info.exc_vaddr, sha);
+                out += line;
+                for (uint32_t i = 0; i < sm->exc_bt_info.depth && i < 16; i++) {
+                    snprintf(line, sizeof(line), " 0x%08lx", (unsigned long)sm->exc_bt_info.bt[i]);
+                    out += line;
+                }
+                if (sm->exc_bt_info.corrupted) out += " (corrupted)";
+            }
+            if (sm) heap_caps_free(sm);
+            out += "\n";
+        }
     }
 
     out += "\n== " DIAG_LOG_PATH " ==\n";

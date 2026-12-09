@@ -136,6 +136,25 @@ bool AppRecorderModel::OpenNewFile() {
     return true;
 }
 
+// Re-open a cut-off recording for append (#4961). Writer-side, under the bus
+// mutex. ResumeRecording() already validated the header and set resume_bytes, so
+// this only positions the file at the end of the audio that is known-good: the
+// last 5 s header flush. Anything past that point (written after the flush,
+// before the crash) was never committed and is overwritten.
+bool AppRecorderModel::OpenResumeFile() {
+    bus_take();
+    wav_file = SD.open(last_filename, "r+");   // existing file, no truncate
+    bool ok = (bool)wav_file && wav_file.seek(sizeof(RecWavHeader) + resume_bytes);
+    bus_give();
+    if (!ok) {
+        Serial.printf("[REC] writer: failed to re-open %s for resume\n", last_filename);
+        SetFault("SD open failed");
+        return false;
+    }
+    bytes_written = resume_bytes;
+    return true;
+}
+
 // --- SD-writer task body (pinned to core 0, PRD §6) -------------------------
 void AppRecorderModel::WriterTrampoline(void* arg) {
     static_cast<AppRecorderModel*>(arg)->WriterLoop();
@@ -147,8 +166,10 @@ void AppRecorderModel::WriterLoop() {
     uint8_t* block = (uint8_t*)heap_caps_malloc(REC_WRITE_BLOCK, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!block) { SetFault("OOM writer block"); writer_done = true; return; }
 
-    if (!OpenNewFile()) { heap_caps_free(block); writer_done = true; return; }
-    Serial.printf("[REC] Recording -> %s\n", last_filename);
+    if (!(resuming ? OpenResumeFile() : OpenNewFile())) {
+        heap_caps_free(block); writer_done = true; return;
+    }
+    Serial.printf("[REC] Recording -> %s%s\n", last_filename, resuming ? " (resumed)" : "");
 
     uint32_t last_flush = millis();
 
@@ -231,7 +252,61 @@ bool AppRecorderModel::StartRecording() {
     // Claim this number before capture starts (NVS write stalls flash briefly —
     // harmless now, not mid-capture).
     PersistNextFileNum(file_num + 1);
+    resuming     = false;
+    resume_bytes = 0;
+    return StartWriter();
+}
 
+// #4961: a restart mid-meeting used to start a NEW file on auto-resume, so one
+// meeting reached Headspace as two recordings. Instead re-open the cut file and
+// keep appending. The audio lost is only the gap: the reboot itself plus up to
+// one 5 s header-flush interval before the crash.
+bool AppRecorderModel::ResumeRecording(const char* filename) {
+    if (recording || !filename || !filename[0]) return false;
+    fault = false; fault_msg[0] = 0;
+    if (!InitSD()) return false;
+
+    // Validate before touching it. Called on core 1 with no writer running, but
+    // the LCD shares the bus, so hold the mutex for the read.
+    RecWavHeader hdr;
+    size_t fsize = 0;
+    bool ok = false;
+    bus_take();
+    File f = SD.open(filename, FILE_READ);
+    if (f) {
+        fsize = f.size();
+        ok = (fsize >= sizeof(hdr)) && (f.read((uint8_t*)&hdr, sizeof(hdr)) == sizeof(hdr));
+        f.close();
+    }
+    bus_give();
+    const RecWavHeader ref;
+    if (!ok || memcmp(hdr.riff, "RIFF", 4) || memcmp(hdr.wave, "WAVE", 4) ||
+        memcmp(hdr.data, "data", 4) || hdr.sample_rate != ref.sample_rate ||
+        hdr.channels != ref.channels || hdr.bits_per_sample != ref.bits_per_sample) {
+        Serial.printf("[REC] resume: %s missing or not our WAV — new file instead\n", filename);
+        return false;
+    }
+    // Known-good audio = what the last header flush committed, never more than
+    // the file actually holds, whole samples only.
+    uint32_t on_disk = (uint32_t)(fsize - sizeof(hdr));
+    uint32_t good    = hdr.data_size;
+    if (good == 0 || good > on_disk) good = on_disk;
+    good &= ~1UL;
+    if (good >= REC_WAV_MAX_BYTES) {
+        Serial.printf("[REC] resume: %s already at the size ceiling — new file instead\n", filename);
+        return false;
+    }
+
+    snprintf(last_filename, sizeof(last_filename), "%s", filename);
+    resuming     = true;
+    resume_bytes = good;
+    Serial.printf("[REC] resume: appending to %s at %lu bytes (%lus)\n", last_filename,
+                  (unsigned long)good, (unsigned long)(good / (REC_SAMPLE_RATE * 2)));
+    return StartWriter();
+}
+
+// Shared tail of Start/Resume: ring, writer task, black box.
+bool AppRecorderModel::StartWriter() {
     // FR1: allocate the 1 MB ring in PSRAM. StreamBuffer needs storage+1 bytes.
     ring_storage = (uint8_t*)heap_caps_malloc(REC_RING_BYTES + 1, MALLOC_CAP_SPIRAM);
     if (!ring_storage) { SetFault("PSRAM alloc failed"); return false; }  // FR3
@@ -242,7 +317,7 @@ bool AppRecorderModel::StartRecording() {
         SetFault("ring create failed"); return false;
     }
 
-    bytes_written  = 0;
+    bytes_written  = resuming ? resume_bytes : 0;   // ticker continues, not 0:00
     level          = 0;
     mic_fail_streak = 0;
     stop_requested = false;
@@ -285,7 +360,8 @@ void AppRecorderModel::StopRecording() {
 
     level          = 0;
     stop_requested = false;
-    file_num++;
+    if (!resuming) file_num++;   // a resumed file never consumed a new number
+    resuming = false;
 
     // Disarm the black box: this stop was deliberate, so the next boot must not
     // report it as a death. Anything that kills us without reaching here leaves

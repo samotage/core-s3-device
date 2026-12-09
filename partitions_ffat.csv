@@ -3,3 +3,10 @@ nvs,      data, nvs,     0x9000,  0x5000,
 otadata,  data, ota,     0xe000,  0x2000,
 factory,  app,  factory, 0x10000, 7M,
 #ffat,     data, fat,     ,        1M,
+# Core dump (#4961): the SDK is built with CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH,
+# but without this partition a PANIC left nothing behind but the reset reason.
+# 256 KB ELF dump; read it back with GET /api/coredump. Directly after factory
+# (0x10000 + 7 MB = 0x710000); nvs/otadata/factory offsets unchanged. Must stay
+# inside 8 MB: the bootloader image header declares 8 MB flash (byte 3 = 0x3f),
+# and a partition past that boot-loops the 2nd-stage bootloader (seen at 0xFC0000).
+coredump, data, coredump, 0x710000, 0x40000,

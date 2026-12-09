@@ -173,5 +173,19 @@ const char* BootSummary() { return s_summary; }
 
 bool DiedWhileRecording() { return s_prev_valid && s_prev.was_recording != 0; }
 uint32_t DiedRecordingSecs() { return DiedWhileRecording() ? s_prev.rec_secs : 0; }
+uint32_t DiedUptimeMs() { return DiedWhileRecording() ? s_prev.uptime_ms : 0; }
+const char* DiedRecordingFile() {
+    if (!DiedWhileRecording()) return "";
+    s_prev.filename[sizeof(s_prev.filename) - 1] = 0;   // RTC copy: force termination
+    return s_prev.filename;
+}
+
+// Held from boot until the recorder has decided whether to resume, so the upload
+// loop can't push (and ack) the cut file before it is re-opened and extended.
+static volatile bool s_resume_resolved = false;
+// 30 s backstop: if the recorder page never ran its check, don't hold the
+// backlog hostage for the whole boot.
+bool ResumePending() { return DiedWhileRecording() && !s_resume_resolved && millis() < 30000UL; }
+void ResumeResolved() { s_resume_resolved = true; }
 
 }  // namespace Diag

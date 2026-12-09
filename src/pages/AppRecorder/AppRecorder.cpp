@@ -151,25 +151,32 @@ void AppRecorder::Update() {
     }
 
     if (!Model()->IsRecording()) {
-        // Auto-resume (#4309): the device restarted while a recording was live
-        // (black box says so). The operator never pressed Stop, so carry on
-        // recording into a new file instead of leaving a silently idle device.
-        // The cut-off file is valid to its last 5 s header flush and uploads as
-        // usual. Once per boot, and only if that capture had run >= 60 s, so a
-        // crash AT start can't become a record-crash-reboot loop.
+        // Auto-resume (#4309, #4961): the device restarted while a recording was
+        // live (black box says so). The operator never pressed Stop, so carry on
+        // recording — appended to the SAME file, so one meeting stays one
+        // recording in Headspace (#4961: a PANIC at 17 min split a 2 h meeting
+        // into REC_089 + REC_090). New file only if the cut file can't be
+        // re-opened safely. Once per boot, and only if the dead boot had been up
+        // >= 60 s with >= 60 s captured, so a crash soon after boot (including
+        // one inside a resumed capture) can't become a crash-reboot loop.
         static bool resume_checked = false;
         if (!resume_checked) {
             resume_checked = true;
-            if (Diag::DiedWhileRecording() && Diag::DiedRecordingSecs() >= 60 && !StorageFull()) {
-                last_sec = 0;
-                if (Model()->StartRecording()) {
+            if (Diag::DiedWhileRecording() && Diag::DiedRecordingSecs() >= 60 &&
+                Diag::DiedUptimeMs() >= 60000UL && !StorageFull()) {
+                bool appended = Model()->ResumeRecording(Diag::DiedRecordingFile());
+                if (appended || Model()->StartRecording()) {
+                    Diag::ResumeResolved();
+                    last_sec = Model()->RecordingSeconds();
                     Net::Server.setRecording(true);
-                    View.SetRecording(0);
-                    Serial.printf("[REC] AUTO-RESUME after restart (prior capture %us)\n",
-                                  (unsigned)Diag::DiedRecordingSecs());
+                    View.SetRecording(last_sec);
+                    Serial.printf("[REC] AUTO-RESUME after restart (prior capture %us) -> %s%s\n",
+                                  (unsigned)Diag::DiedRecordingSecs(), Model()->LastFilename(),
+                                  appended ? " (appended)" : " (NEW FILE)");
                     return;
                 }
             }
+            Diag::ResumeResolved();   // declined: release the cut file to the uploader
         }
 
         // Test/ops: a remote POST /api/record?secs=N starts a fixed-duration

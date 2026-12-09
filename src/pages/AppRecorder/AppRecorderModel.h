@@ -66,6 +66,11 @@ class AppRecorderModel {
     // handshake, then tears the ring + task down.
     bool StartRecording();
     void StopRecording();
+    // Re-open a recording cut short by a restart and keep appending to it, so one
+    // meeting stays one file (#4961). Validates the file's WAV header first;
+    // returns false (nothing started) if it can't be resumed safely — the caller
+    // then falls back to StartRecording().
+    bool ResumeRecording(const char* filename);
 
     // Capture path (core 1, LVGL timer): pull one mic chunk and push it into
     // the ring. Never performs an SD write and never blocks on the bus mutex.
@@ -112,6 +117,10 @@ class AppRecorderModel {
     // --- writer-task internals (run on core 0) ------------------------------
     void WriteHeader();                       // seek0/write/seek-end, writer-side
     bool OpenNewFile();                        // open + placeholder header
+    bool OpenResumeFile();                     // re-open r+, seek to end of audio
+    bool StartWriter();                        // ring + core-0 writer task + black box
+    bool     resuming      = false;  // this capture appends to an existing file
+    uint32_t resume_bytes  = 0;      // PCM bytes already in that file (header-validated)
     void WriterLoop();                         // the task body
     static void WriterTrampoline(void* arg);
     void SetFault(const char* msg);

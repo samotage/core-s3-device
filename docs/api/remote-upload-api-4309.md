@@ -74,7 +74,9 @@ Headers: `Authorization: Bearer <token>`, `X-Device-Id`, `Content-Type: applicat
 (firmware WAV ceiling 1900 MiB ≈ 17 h — Deepgram takes ≤ 2 GB). Segments were dropped: the writer
 already rewrites the WAV header every 5 s, so a crash loses ~5 s whether the
 file is 30 min or 5 h — segmenting bought no crash protection. A restart
-mid-recording now auto-resumes into the next file number. Headspace needs no
+mid-recording auto-resumes by re-opening the SAME file and appending (#4961,
+2026-12-09) — one meeting is always one upload. The cut file is held from upload
+until the resume decision, so Headspace never sees a fragment. Headspace needs no
 session/segment fields. Headspace remote `MAX_TOTAL_SIZE` = 2 GB (d57620b9).
 
 200/201:

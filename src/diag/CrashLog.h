@@ -73,6 +73,17 @@ const char* BootSummary();
 bool DiedWhileRecording();
 // How far that capture got (seconds) — 0 when it didn't die recording.
 uint32_t DiedRecordingSecs();
+// millis() at that capture's last tick — how long the dead boot had been up.
+// Auto-resume uses it as the crash-loop guard (#4961).
+uint32_t DiedUptimeMs();
+// The file that capture was writing ("/REC_089.wav"); "" when it didn't die recording.
+const char* DiedRecordingFile();
+
+// Auto-resume handshake (#4961). ResumePending() is true from boot until the
+// recorder calls ResumeResolved() (resumed, or declined). The upload loop waits
+// on it so the cut file is never pushed before it is re-opened and appended to.
+bool ResumePending();
+void ResumeResolved();
 
 }  // namespace Diag
 
