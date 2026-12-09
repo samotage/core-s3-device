@@ -94,9 +94,13 @@ Responses:
 `PUT /api/recorder/crash-reports/<report_id>/coredump`,
 `Content-Type: application/octet-stream`, `Content-Length` up to 262144 (256 KB).
 
-The body is the ELF core dump exactly as read from the flash `coredump` partition.
-Chip decodes it with `esp-coredump` against the ELF archived under that
-`elf_sha256`.
+The body is the raw core dump image exactly as read from the flash `coredump`
+partition. It starts with the partition header, not ELF magic: the first 4 bytes
+are the little-endian image length (`64 52 00 00` = 21092). Decode it with
+`esp-coredump --chip esp32s3 info_corefile -t raw -c <id>.core --gdb
+xtensa-esp32s3-elf-gdb <elf>`, using the ELF archived as
+`~/dev/otagelabs/core-s3-elf/<elf_sha256>.elf`. Verified on a bench PANIC, it
+resolves to file and line.
 
 Responses:
 - `201 {"bytes_written": <n>}`: attach it to the same task as `<report_id>.core`.

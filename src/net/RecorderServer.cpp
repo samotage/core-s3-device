@@ -530,7 +530,9 @@ void RecorderServer::handleDownload() {
         return;
     }
     String name = uri.substring(5);
-    if (name.indexOf('/') >= 0 || !is_recording_file(name)) {
+    // Also queued crash reports (#4961): /rec/CRASH_000003.core | .json
+    bool crash_file = name.startsWith("CRASH_") && (name.endsWith(".core") || name.endsWith(".json"));
+    if (name.indexOf('/') >= 0 || (!is_recording_file(name) && !crash_file)) {
         server.send(400, "text/plain", "bad name");
         return;
     }
