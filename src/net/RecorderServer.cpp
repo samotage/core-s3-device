@@ -138,6 +138,8 @@ void RecorderServer::begin() {
         Preferences p;
         if (p.begin("recorder", true)) { upload_hold_ = p.getBool("up_hold", false); p.end(); }
         if (upload_hold_) Serial.println("[NET] upload hold ON (bench) — nothing will upload");
+        url_override_ = p.begin("recorder", true) ? p.getString("url_ovr", "") : String("");
+        p.end();
     }
     WiFi.mode(WIFI_STA);
     WiFi.setHostname(REC_HOSTNAME);
@@ -441,6 +443,22 @@ void RecorderServer::routes() {
         pending_dirty_ = true;
         server.send(exists ? 200 : 404, "text/plain", exists ? "marked sent\n" : "no such file\n");
     });
+    // Bench (#4961): point uploads at a _test-bound Headspace (NVS, survives the
+    // reboot a crash test needs). While set, ONLY crash reports are sent — WAVs
+    // wait, so no real recording is ever acked by a test instance. Empty clears.
+    server.on("/api/bench/upload-url", HTTP_POST, [this]() {
+        String u = server.arg("url");
+        if (u.length() && !u.startsWith("http://")) { server.send(400, "text/plain", "http:// only\n"); return; }
+        url_override_ = u;
+        Preferences p;
+        if (p.begin("recorder", false)) {
+            if (u.length()) p.putString("url_ovr", u); else p.remove("url_ovr");
+            p.end();
+        }
+        resolveUploadUrl();
+        fail_streak_ = 0;
+        server.send(200, "text/plain", "upload_url=" + upload_url + "\n");
+    });
     // Bench (#4961): paint the restart note on the idle recorder screen.
     server.on("/api/bench/note", HTTP_POST, [this]() {
         bool ok = AppRecorder_BenchNote(server.arg("msg").c_str());
@@ -576,7 +594,8 @@ void RecorderServer::handleDiag() {
         out += String("token=") + (rs.has_token ? ("..." + rs.token_last4) : String("absent")) +
                (rs.token_rejected ? " REJECTED" : "") + " issued=" +
                (rs.issued_at.length() ? rs.issued_at : String("-")) + " force_remote=" +
-               (force_remote_ ? "1" : "0") + " upload_hold=" + (upload_hold_ ? "1" : "0") + " clock=" + (now > 1735689600L ? "synced" : "unsynced") +
+               (force_remote_ ? "1" : "0") + " upload_hold=" + (upload_hold_ ? "1" : "0") +
+               (url_override_.length() ? " BENCH_URL=" + url_override_ : String("")) + " clock=" + (now > 1735689600L ? "synced" : "unsynced") +
                "\nlast=" + (rs.last_result.length() ? rs.last_result : String("-")) + "\n";
     }
 
@@ -668,6 +687,11 @@ static bool same_subnet(IPAddress a, IPAddress b, IPAddress mask) {
 
 void RecorderServer::resolveUploadUrl() {
     upload_url = "";
+    if (url_override_.length()) {   // bench target (#4961) — see /api/bench/upload-url
+        upload_url = url_override_;
+        Serial.printf("[NET] upload endpoint via BENCH override: %s\n", upload_url.c_str());
+        return;
+    }
     IPAddress local = WiFi.localIP();
     IPAddress mask  = WiFi.subnetMask();
 
@@ -937,6 +961,10 @@ void RecorderServer::uploadCycle() {
             crash_retry_at_ = millis() + 300000UL;
         }
     }
+
+    // Bench target set: crash reports only. Real recordings never go to (or get
+    // acked by) a test instance.
+    if (url_override_.length()) return;
 
     // Find the first un-acked, non-empty recording (oldest-first by directory
     // order). One per cycle; the rest follow on subsequent ticks.

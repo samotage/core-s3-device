@@ -62,6 +62,7 @@ class RecorderServer {
     RemoteUploader remote_;       // HTTPS via Funnel when Headspace isn't on this LAN
     bool force_remote_  = false;  // test: use the remote path even on the LAN
     bool upload_hold_   = false;
+    String   url_override_;            // bench upload target (NVS "url_ovr", #4961)
     bool     crash_pending_  = true;   // re-checked on the card each cycle until empty (#4961)
     uint32_t crash_retry_at_ = 0;  // bench: no uploads at all (NVS "up_hold", #4961)
     volatile bool recording = false;  // polled mid-transfer to abort for capture
